@@ -1,4 +1,5 @@
 import Foundation
+import WebKit
 
 /// 所有注入页面的脚本集中在此，使用 raw multiline string 避免转义出错
 enum JSAssets {

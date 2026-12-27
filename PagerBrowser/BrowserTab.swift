@@ -229,7 +229,8 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func sharePage() {
-        guard let u = url.absoluteString.hasPrefix("http") ? url : nil else { return }
+        guard url.absoluteString.hasPrefix("http") else { return }
+        let u = url
         let vc = UIActivityViewController(activityItems: [title, u], applicationActivities: nil)
         if let root = UIApplication.shared.windows.first?.rootViewController {
             vc.popoverPresentationController?.sourceView = root.view

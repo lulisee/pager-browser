@@ -158,6 +158,12 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
             progressBar.heightAnchor.constraint(equalToConstant: 2),
             pagingBar.heightAnchor.constraint(equalToConstant: 44)
         ])
+        // 让网页容器在垂直 Stack 中吃掉剩余高度
+        webContainer.setContentHuggingPriority(UILayoutPriority(1), for: .vertical)
+        webContainer.setContentCompressionResistancePriority(UILayoutPriority(1), for: .vertical)
+        let heightHint = webContainer.heightAnchor.constraint(equalTo: view.heightAnchor, constant: -190)
+        heightHint.priority = UILayoutPriority(250)
+        heightHint.isActive = true
     }
 
     // MARK: - 标签页
@@ -432,7 +438,7 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
             let result = ScriptManager.shared.addLocalFile(url)
             switch result {
             case .success(let s): showToast("已导入脚本：\(s.name)（默认关闭）")
-            case .failure(let msg): showToast(msg)
+            case .failure(let err): showToast(err.message)
             }
         } else if let current = self.current {
             tab(current, didRequestNewTab: url)

@@ -67,7 +67,8 @@ final class ScriptManager {
         return add(code: code, origin: "local", sourceURL: url.absoluteString)
     }
 
-    func addFromURL(_ urlString: String, completion: @escaping (Result<UserScript, PagerError>) -> Void) {
+    /// 仅下载并返回脚本文本，不落盘（用于检查更新）
+    private func fetchRemote(_ urlString: String, completion: @escaping (Result<String, PagerError>) -> Void) {
         func fail(_ msg: String) { DispatchQueue.main.async { completion(.failure(PagerError(msg))) } }
         guard let url = URL(string: urlString.trimmingCharacters(in: .whitespaces)),
               let scheme = url.scheme, scheme.hasPrefix("http") else {
@@ -85,10 +86,19 @@ final class ScriptManager {
                 return
             }
             let code = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
-            DispatchQueue.main.async {
-                completion(self.add(code: code, origin: "url", sourceURL: url.absoluteString))
-            }
+            DispatchQueue.main.async { completion(.success(code)) }
         }.resume()
+    }
+
+    func addFromURL(_ urlString: String, completion: @escaping (Result<UserScript, PagerError>) -> Void) {
+        fetchRemote(urlString) { result in
+            switch result {
+            case .failure(let err):
+                completion(.failure(err))
+            case .success(let code):
+                completion(self.add(code: code, origin: "url", sourceURL: urlString))
+            }
+        }
     }
 
     func update(_ script: UserScript, code: String? = nil) {
@@ -129,10 +139,13 @@ final class ScriptManager {
         for script in remote {
             guard let urlStr = script.sourceURL else { continue }
             group.enter()
-            addFromURL(urlStr) { result in
-                if case .success(let fresh) = result, fresh.version != script.version {
-                    self.update(script, code: fresh.source)
-                    lock.lock(); updated += 1; lock.unlock()
+            fetchRemote(urlStr) { [weak self] result in
+                if case .success(let code) = result {
+                    let fresh = ScriptParse.metadata(from: code)
+                    if fresh.version != script.version {
+                        self?.update(script, code: code)
+                        lock.lock(); updated += 1; lock.unlock()
+                    }
                 }
                 group.leave()
             }

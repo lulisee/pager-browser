@@ -21,24 +21,34 @@ final class ScriptListViewController: UITableViewController, UIDocumentPickerDel
     }
 
     @objc private func close() { dismiss(animated: true) }
-    @objc private func reloadList() { tableView.reloadData() }
+    @objc private func reloadList() {
+        // 开关的 valueChanged 里会同步发通知，延迟到下一轮 runloop 再 reload，避免在控件事件中途重建 cell
+        DispatchQueue.main.async { [weak self] in self?.tableView.reloadData() }
+    }
 
     @objc private func addMenu() {
         let ac = UIAlertController(title: "添加油猴脚本", message: "新脚本默认关闭，请确认源码后启用",
                                    preferredStyle: .actionSheet)
         ac.addAction(UIAlertAction(title: "本地文件导入 (.user.js)", style: .default) { [weak self] _ in
-            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.plainText, .sourceCode],
-                                                        asCopy: true)
-            picker.delegate = self
-            picker.allowsMultipleSelection = true
-            self?.present(picker, animated: true)
+            guard let self = self else { return }
+            presentAfterDismiss(from: self) {
+                let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.plainText, .sourceCode, .data],
+                                                            asCopy: true)
+                picker.delegate = self
+                picker.allowsMultipleSelection = true
+                self.present(picker, animated: true)
+            }
         })
         ac.addAction(UIAlertAction(title: "网络直链添加 (GitHub Raw 等)", style: .default) { [weak self] _ in
-            self?.promptURL()
+            guard let self = self else { return }
+            presentAfterDismiss(from: self) { self.promptURL() }
         })
         ac.addAction(UIAlertAction(title: "粘贴脚本源码", style: .default) { [weak self] _ in
-            let editor = ScriptEditorViewController(script: nil)
-            self?.navigationController?.pushViewController(editor, animated: true)
+            guard let self = self else { return }
+            presentAfterDismiss(from: self) {
+                let editor = ScriptEditorViewController(script: nil)
+                self.navigationController?.pushViewController(editor, animated: true)
+            }
         })
         ac.addAction(UIAlertAction(title: "取消", style: .cancel))
         ac.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItems?.first

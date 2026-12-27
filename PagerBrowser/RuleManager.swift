@@ -29,8 +29,13 @@ final class RuleManager {
     var all: [String: [String]] { rules }
     var totalCount: Int { rules.values.reduce(0) { $0 + $1.count } }
 
+    private func normalizeHost(_ host: String) -> String {
+        let h = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return h.isEmpty ? Self.globalKey : h
+    }
+
     func add(selector: String, host: String) {
-        let key = host.isEmpty ? Self.globalKey : host
+        let key = normalizeHost(host)
         var list = rules[key] ?? []
         if !list.contains(selector) {
             list.append(selector)
@@ -41,21 +46,32 @@ final class RuleManager {
     }
 
     func remove(host: String, selector: String) {
-        guard var list = rules[host] else { return }
+        let key = normalizeHost(host)
+        guard var list = rules[key] else { return }
         list.removeAll { $0 == selector }
-        if list.isEmpty { rules.removeValue(forKey: host) } else { rules[host] = list }
+        if list.isEmpty { rules.removeValue(forKey: key) } else { rules[key] = list }
         save()
     }
 
     func removeHost(_ host: String) {
-        rules.removeValue(forKey: host)
+        rules.removeValue(forKey: normalizeHost(host))
         save()
         NotificationCenter.default.post(name: .pagerRulesChanged, object: nil)
     }
 
     func selectors(forHost host: String) -> [String] {
+        let key = normalizeHost(host)
         var out = rules[Self.globalKey] ?? []
-        if !host.isEmpty { out += rules[host] ?? [] }
+        if key != Self.globalKey {
+            out += rules[key] ?? []
+            // 同时兼容父域规则：在 www.example.com 上点的规则，对 example.com / m.example.com 也生效
+            var parts = key.split(separator: ".")
+            while parts.count > 2 {
+                parts.removeFirst()
+                let parent = parts.joined(separator: ".")
+                if let list = rules[parent] { out += list }
+            }
+        }
         return out
     }
 
@@ -67,7 +83,12 @@ final class RuleManager {
     func importJSON(_ text: String) -> Bool {
         guard let data = text.data(using: .utf8),
               let dict = try? JSONDecoder().decode([String: [String]].self, from: data) else { return false }
-        for (k, v) in dict { rules[k] = Array(Set((rules[k] ?? []) + v)) }
+        for (rawKey, values) in dict {
+            let key = normalizeHost(rawKey)
+            var list = rules[key] ?? []
+            for v in values where !v.isEmpty && !list.contains(v) { list.append(v) }
+            rules[key] = list
+        }
         save()
         return true
     }

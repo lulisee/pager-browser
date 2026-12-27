@@ -53,10 +53,16 @@ final class DownloadManager {
     }
 
     func download(url: URL, suggestedName: String? = nil, mime: String = "",
-                  cookieHeader: String? = nil, completion: ((Result<URL, PagerError>) -> Void)? = nil) {
+                  cookieHeader: String? = nil, userAgent: String? = nil,
+                  referer: String? = nil, completion: ((Result<URL, PagerError>) -> Void)? = nil) {
         var req = URLRequest(url: url)
         req.timeoutInterval = 60
-        req.setValue(Self.defaultUA, forHTTPHeaderField: "User-Agent")
+        let ua = (userAgent?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? userAgent! : Self.defaultUA
+        req.setValue(ua, forHTTPHeaderField: "User-Agent")
+        if let referer = referer, !referer.isEmpty {
+            req.setValue(referer, forHTTPHeaderField: "Referer")
+        }
         if let cookieHeader = cookieHeader, !cookieHeader.isEmpty {
             req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
         }
@@ -81,18 +87,42 @@ final class DownloadManager {
                 done(.failure(PagerError("下载内容为空")))
                 return
             }
-            let name = suggestedName ?? Self.filename(from: response, fallback: url.lastPathComponent)
-            let safe = Self.safeFilename(name)
-            let dest = self.dir.appendingPathComponent(safe)
+            // 前端 <a download> 给的名字可能没扩展名，服务器 Content-Disposition 里有时优先用服务器的
+            let serverName = Self.serverFilename(from: response)
+            let trimmedSuggested = suggestedName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawName: String
+            if let sug = trimmedSuggested, !sug.isEmpty {
+                if (sug as NSString).pathExtension.isEmpty, let srv = serverName {
+                    rawName = srv
+                } else {
+                    rawName = sug
+                }
+            } else if let srv = serverName {
+                rawName = srv
+            } else {
+                rawName = url.lastPathComponent.isEmpty ? "download.bin" : url.lastPathComponent
+            }
             do {
-                try? self.fm.removeItem(at: dest)
-                try self.fm.moveItem(at: tmpURL, to: dest)
+                let safe = Self.safeFilename(rawName)
+                // 同名文件不覆盖旧文件：在锁内挑选唯一文件名并完成移动，避免并发下载撞名
+                self.lock.lock()
+                let dest = Self.uniqueDestination(for: safe, in: self.dir, fm: self.fm)
+                let moved: Error?
+                do {
+                    try self.fm.moveItem(at: tmpURL, to: dest)
+                    moved = nil
+                } catch {
+                    moved = error
+                }
+                self.lock.unlock()
+                if let error = moved { throw error }
                 let attrs = try? self.fm.attributesOfItem(atPath: dest.path)
                 let size = ((attrs?[.size] as? NSNumber)?.int64Value) ?? 0
-                self.record(filename: safe, url: url.absoluteString,
+                self.record(filename: dest.lastPathComponent, url: url.absoluteString,
                             mime: http?.mimeType ?? mime, size: size, path: dest.path)
                 done(.success(dest))
             } catch {
+                try? self.fm.removeItem(at: tmpURL)
                 AppSettings.shared.addLog("保存失败：\(error.localizedDescription)", source: "Download")
                 done(.failure(PagerError(error.localizedDescription)))
             }
@@ -108,21 +138,33 @@ final class DownloadManager {
                 return
             }
             let safe = Self.safeFilename(name)
-            let dest = self.dir.appendingPathComponent(safe)
+            self.lock.lock()
+            let dest = Self.uniqueDestination(for: safe, in: self.dir, fm: self.fm)
+            var failed: Error?
             do {
                 try data.write(to: dest, options: .atomic)
-                self.record(filename: safe, url: "blob:", mime: mime,
-                            size: Int64(data.count), path: dest.path)
             } catch {
-                AppSettings.shared.addLog("保存 Blob 失败：\(error.localizedDescription)", source: "Download")
+                failed = error
             }
+            self.lock.unlock()
+            if let error = failed {
+                AppSettings.shared.addLog("保存 Blob 失败：\(error.localizedDescription)", source: "Download")
+                return
+            }
+            self.record(filename: dest.lastPathComponent, url: "blob:", mime: mime,
+                        size: Int64(data.count), path: dest.path)
         }
     }
 
     func delete(_ record: DownloadRecord) {
-        try? fm.removeItem(atPath: record.localPath)
         lock.lock()
-        records.removeAll { $0.localPath == record.localPath }
+        if let idx = records.firstIndex(where: { $0.localPath == record.localPath }) {
+            records.remove(at: idx)
+        }
+        let stillReferenced = records.contains { $0.localPath == record.localPath }
+        if !stillReferenced {
+            try? fm.removeItem(atPath: record.localPath)
+        }
         saveLocked()
         lock.unlock()
     }
@@ -144,12 +186,51 @@ final class DownloadManager {
             lower.hasPrefix("image/svg") || lower == "text/plain" { return false }
         let allowPrefix = ["application/", "video/", "audio/", "image/", "font/", "model/"]
         if allowPrefix.contains(where: { lower.hasPrefix($0) }) { return true }
-        let exts = ["pdf","zip","rar","7z","tar","gz","docx","doc","xlsx","xls","pptx","ppt",
-                    "mp4","mov","m4v","mkv","mp3","m4a","flac","apk","ipa","dmg","exe","bin","m3u8"]
-        return exts.contains(ext.lowercased())
+        return documentExtensions.contains(ext.lowercased())
     }
 
-    private static func filename(from response: URLResponse?, fallback: String) -> String {
+    private static let documentExtensions: Set<String> = [
+        "pdf","zip","rar","7z","tar","gz","docx","doc","xlsx","xls","pptx","ppt",
+        "mp4","mov","m4v","mkv","mp3","m4a","flac","apk","ipa","dmg","exe","bin","m3u8"
+    ]
+
+    /// 主框架是否应直接当作文件下载（视频/音频/图片仍交给 WebView 内联展示）
+    static func isMainFrameDownload(mime: String, ext: String) -> Bool {
+        let lower = mime.lowercased()
+        if lower.hasPrefix("image/") || lower.hasPrefix("video/") || lower.hasPrefix("audio/") {
+            return false
+        }
+        if lower.hasPrefix("text/") || lower.hasPrefix("application/xhtml") { return false }
+        if lower.isEmpty { return documentExtensions.contains(ext.lowercased()) }
+        if lower.hasPrefix("application/pdf") || lower == "application/octet-stream" ||
+            lower.hasPrefix("application/zip") || lower.hasPrefix("application/x-zip") ||
+            lower.hasPrefix("application/x-rar") || lower.hasPrefix("application/x-7z") ||
+            lower.hasPrefix("application/java-archive") ||
+            lower.hasPrefix("application/vnd.android.package-archive") ||
+            lower.hasPrefix("application/msword") ||
+            lower.hasPrefix("application/vnd.openxmlformats") ||
+            lower.hasPrefix("application/vnd.ms-") ||
+            lower.hasPrefix("application/vnd.oasis") {
+            return true
+        }
+        return documentExtensions.contains(ext.lowercased())
+    }
+
+    private static func uniqueDestination(for safeName: String, in dir: URL, fm: FileManager) -> URL {
+        let ns = safeName as NSString
+        let ext = ns.pathExtension
+        let base = ns.deletingPathExtension
+        var candidate = safeName
+        var index = 1
+        while fm.fileExists(atPath: dir.appendingPathComponent(candidate).path) {
+            candidate = ext.isEmpty ? "\(base)(\(index))" : "\(base)(\(index)).\(ext)"
+            index += 1
+        }
+        return dir.appendingPathComponent(candidate)
+    }
+
+    /// 解析服务器 Content-Disposition 里的文件名，没有则返回 nil
+    private static func serverFilename(from response: URLResponse?) -> String? {
         if let http = response as? HTTPURLResponse,
            let disp = http.value(forHTTPHeaderField: "Content-Disposition") {
             // 优先处理 RFC 5987 的 filename*=UTF-8''
@@ -168,13 +249,22 @@ final class DownloadManager {
                 if !name.isEmpty { return name }
             }
         }
-        return fallback.isEmpty ? "download.bin" : fallback
+        return nil
     }
 
     private static func safeFilename(_ name: String) -> String {
-        let invalid = CharacterSet(charactersIn: "/\\:?*\"<>|\n\r\t")
+        let invalid = CharacterSet(charactersIn: "/\\:?*\"<>|\n\r\t\u{0000}")
         var clean = name.components(separatedBy: invalid).joined(separator: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if clean.isEmpty || clean == "." || clean == ".." { clean = "download.bin" }
+        // 文件名过长会导致文件系统写入失败，保留扩展名截断主名
+        let ns = clean as NSString
+        let ext = ns.pathExtension
+        let base = ns.deletingPathExtension
+        if base.count > 120 {
+            let cut = String(base.prefix(120))
+            clean = ext.isEmpty ? cut : "\(cut).\(ext)"
+        }
         return clean
     }
 }

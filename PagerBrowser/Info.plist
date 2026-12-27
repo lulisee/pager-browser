@@ -72,6 +72,10 @@
 			<string>Alternate</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>js</string>
+			</array>
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>public.javascript-source</string>

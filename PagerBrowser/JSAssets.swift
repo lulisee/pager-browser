@@ -11,7 +11,7 @@ enum JSAssets {
       var css = [
         '#b_header{padding:6px 10px !important;min-height:0 !important;background:#fff !important;}',
         '#b_header .b_logo{transform:scale(.82);transform-origin:left center;}',
-        '#b_sidebar,#b_context,#b_rich,#b_ans,#billboard,#b_pole,.b_ad,.b_adTop,.b_adBottom,.b_adsPIContainer,.b_adBorder,.sb_tbhlp,.b_moreLink,#b_footer,.b_widePag,.sb_pag{display:none !important;}',
+        '#b_sidebar,#b_context,#b_rich,#b_ans,#billboard,#b_pole,.b_ad,.b_adTop,.b_adBottom,.b_adsPIContainer,.b_adBorder,.sb_tbhlp,.b_moreLink,#b_footer{display:none !important;}',
         '#b_content,#b_results{width:100% !important;max-width:100% !important;margin:0 !important;padding:0 12px 24px 12px !important;box-sizing:border-box !important;}',
         '#b_results>li.b_algo{padding:14px 0 !important;margin:0 !important;border-bottom:1px solid #eceff3 !important;}',
         '#b_results .b_algo h2{font-size:18px !important;line-height:1.32 !important;margin:0 0 6px 0 !important;}',
@@ -24,6 +24,16 @@ enum JSAssets {
       var s = document.getElementById('pager-mobile-css');
       if(!s){ s = document.createElement('style'); s.id='pager-mobile-css'; document.head.appendChild(s); }
       s.textContent = css;
+    })();
+    """#
+
+    /// 仅在跨页翻页开启时隐藏 Bing 原生分页条，避免和底部原生翻页条重复；关闭翻页功能时保留原生分页
+    static let bingHidePaginationJS = #"""
+    (function(){
+      if(!document.head) return;
+      var s = document.getElementById('pager-hide-pag');
+      if(!s){ s = document.createElement('style'); s.id='pager-hide-pag'; document.head.appendChild(s); }
+      s.textContent = '.b_widePag,.sb_pag{display:none !important;}';
     })();
     """#
 
@@ -66,6 +76,10 @@ enum JSAssets {
         let escaped = rules.map {
             $0.replacingOccurrences(of: "\\", with: "\\\\")
               .replacingOccurrences(of: "'", with: "\\'")
+              .replacingOccurrences(of: "\n", with: "\\n")
+              .replacingOccurrences(of: "\r", with: "\\r")
+              .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+              .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
         }
         let joined = escaped.joined(separator: ",")
         return #"""
@@ -84,7 +98,17 @@ enum JSAssets {
     (function(){
       if(window.__pagerPicker){ window.__pagerPicker.off(); return; }
       var hl = null, sx = 0, sy = 0, dragged = false;
-      function esc(s){ return String(s).replace(/([^a-zA-Z0-9_-])/g,'\\$1'); }
+      function esc(s){
+        s = String(s);
+        var out = '';
+        for(var i=0;i<s.length;i++){
+          var ch = s.charAt(i), code = s.charCodeAt(i);
+          if(i === 0 && code >= 48 && code <= 57){ out += '\\' + code.toString(16) + ' '; }
+          else if(/[a-zA-Z0-9_-]/.test(ch)){ out += ch; }
+          else { out += '\\' + ch; }
+        }
+        return out;
+      }
       function selectorOf(el){
         if(!el || el === document.body || el === document.documentElement) return '';
         if(el.id) return '#' + esc(el.id);
@@ -196,16 +220,18 @@ enum JSAssets {
             post({action:'gmDelete', key:k});
           };
           window.GM_xmlhttpRequest = function(detail){
+            detail = detail || {};
             var id = 'gm_' + Date.now() + '_' + Math.floor(Math.random()*100000);
             window.__gmCallbacks[id] = {
-              onload: detail && typeof detail.onload === 'function' ? detail.onload : null,
-              onerror: detail && typeof detail.onerror === 'function' ? detail.onerror : null,
-              ontimeout: detail && typeof detail.ontimeout === 'function' ? detail.ontimeout : null
+              onload: typeof detail.onload === 'function' ? detail.onload : null,
+              onerror: typeof detail.onerror === 'function' ? detail.onerror : null,
+              ontimeout: typeof detail.ontimeout === 'function' ? detail.ontimeout : null
             };
             post({action:'gmXHR', id:id, method:detail.method||'GET', url:detail.url,
-                  headers:detail.headers||{}, data:detail.data||null, responseType:detail.responseType||'text'});
+                  headers:detail.headers||{}, data:detail.data||null,
+                  timeout: (typeof detail.timeout === 'number' ? detail.timeout : 0)});
             return {abort:function(){
-              delete window.__gmCallbacks[id];
+              if(window.__gmCallbacks){ delete window.__gmCallbacks[id]; }
               post({action:'gmAbort', id:id});
             }};
           };
@@ -264,31 +290,48 @@ enum JSAssets {
           var dl = a.hasAttribute('download');
           if(!dl && rawHref.indexOf('blob:') !== 0 && rawHref.indexOf('data:') !== 0) return;
           var name = a.getAttribute('download') || (a.innerText || '').trim().slice(0,60) || 'download';
+          function postBridge(obj){
+            if(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pagerBridge){
+              window.webkit.messageHandlers.pagerBridge.postMessage(obj);
+            }
+          }
           if(rawHref.indexOf('blob:') === 0){
             e.preventDefault();
             fetch(rawHref).then(function(r){ return r.blob(); }).then(function(b){
-              if(b.size > 20 * 1024 * 1024) return;
+              if(b.size > 20 * 1024 * 1024){
+                postBridge({action:'log', source:'Download', message:'Blob 超过 20MB，已跳过：' + name});
+                return;
+              }
               var fr = new FileReader();
               fr.onload = function(){
-                if(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pagerBridge){
-                  window.webkit.messageHandlers.pagerBridge.postMessage({
-                    action:'blobDownload', name:name, mime:b.type, base64:String(fr.result||'').split(',')[1] || ''
-                  });
-                }
+                postBridge({
+                  action:'blobDownload', name:name, mime:b.type, base64:String(fr.result||'').split(',')[1] || ''
+                });
               };
               fr.readAsDataURL(b);
-            }).catch(function(){});
+            }).catch(function(){
+              postBridge({action:'log', source:'Download', message:'Blob 读取失败：' + name});
+            });
           } else if (rawHref.indexOf('data:') === 0) {
             e.preventDefault();
             var m = rawHref.match(/^data:([^,]*?)(;base64)?,(.*)$/i);
-            if(m && m[2] && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pagerBridge){
-              window.webkit.messageHandlers.pagerBridge.postMessage({
-                action:'blobDownload', name:name, mime:m[1] || 'application/octet-stream', base64:m[3] || ''
-              });
+            if(!m) return;
+            var b64 = '';
+            if(m[2]){
+              b64 = m[3] || '';
+            } else {
+              try{
+                var text = decodeURIComponent(m[3] || '');
+                b64 = btoa(unescape(encodeURIComponent(text)));
+              }catch(err){ b64 = ''; }
             }
-          } else if (dl && absHref && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pagerBridge) {
+            if(b64){
+              postBridge({ action:'blobDownload', name:name, mime:(m[1] || 'application/octet-stream').split(';')[0], base64:b64 });
+            }
+          } else if (dl && /^https?:/i.test(absHref)) {
+            // 仅拦截真实 http(s) 链接；href 为空/#/javascript: 的 <a download> 交给页面自己的脚本处理
             e.preventDefault();
-            window.webkit.messageHandlers.pagerBridge.postMessage({action:'linkDownload', name:name, url:absHref});
+            postBridge({action:'linkDownload', name:name, url:absHref});
           }
         }catch(err){}
       }, true);
@@ -323,6 +366,8 @@ enum JSAssets {
             .replacingOccurrences(of: "'", with: "")
             .replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\u{2028}", with: " ")
+            .replacingOccurrences(of: "\u{2029}", with: " ")
         let wrapped: String
         if script.runAt == "document-idle" {
             wrapped = #"""
@@ -335,8 +380,8 @@ enum JSAssets {
               if(document.readyState === 'complete') setTimeout(run, 60);
               else window.addEventListener('load', function(){ setTimeout(run, 60); }, {once:true});
             })();
-            """#.replacingOccurrences(of: "@@BODY@@", with: body)
-                .replacingOccurrences(of: "@@NAME@@", with: safeName)
+            """#.replacingOccurrences(of: "@@NAME@@", with: safeName)
+                .replacingOccurrences(of: "@@BODY@@", with: body)
         } else {
             wrapped = #"""
             (function(){ try{ @@BODY@@ }catch(e){
@@ -344,8 +389,8 @@ enum JSAssets {
                 window.webkit.messageHandlers.pagerBridge.postMessage({action:'log',source:'@@NAME@@',message:String(e)});
               }
             }})();
-            """#.replacingOccurrences(of: "@@BODY@@", with: body)
-                .replacingOccurrences(of: "@@NAME@@", with: safeName)
+            """#.replacingOccurrences(of: "@@NAME@@", with: safeName)
+                .replacingOccurrences(of: "@@BODY@@", with: body)
         }
         return (wrapped, time)
     }

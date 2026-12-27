@@ -61,11 +61,13 @@ enum ScriptParse {
         var grants: [String] = []
         var inHeader = false
 
-        for rawLine in code.split(separator: "\n", omittingEmptySubsequences: false) {
-            var line = String(rawLine).trimmingCharacters(in: .whitespaces)
+        // 去掉 UTF-8 BOM，并兼容 Windows 常见的 CRLF 换行（否则 @match 等值会带上 \r 导致匹配失效）
+        let normalized = code.replacingOccurrences(of: "\u{FEFF}", with: "")
+        for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
+            var line = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
             // 油猴元数据行以 // 注释开头，需先剥掉注释符再判断
             if line.hasPrefix("//") {
-                line = String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                line = String(line.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
             }
             if line.hasPrefix("==UserScript==") { inHeader = true; continue }
             if line.hasPrefix("==/UserScript==") { break }
@@ -73,7 +75,7 @@ enum ScriptParse {
             // 兼容用空格或 Tab 分隔的元数据行
             let parts = line.dropFirst().split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
             guard let key = parts.first.map(String.init) else { continue }
-            let value = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : ""
+            let value = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
             switch key {
             case "name": if !value.isEmpty { name = value }
             case "version": if !value.isEmpty { version = value }
@@ -153,18 +155,15 @@ enum ScriptParse {
     }
 
     static func matches(url: String, include: [String], exclude: [String]) -> Bool {
-        for pattern in exclude {
-            if let rx = matchPattern(pattern),
-               url.range(of: rx, options: [.regularExpression, .caseInsensitive]) != nil {
-                return false
-            }
+        let nsURL = url as NSString
+        let fullRange = NSRange(location: 0, length: nsURL.length)
+        func hit(_ pattern: String) -> Bool {
+            // 用户写的 /.../ 正则或异常 glob 可能是非法正则，必须用 try? 兜底，否则 NSString 正则会抛异常闪退
+            guard let rx = matchPattern(pattern),
+                  let re = try? NSRegularExpression(pattern: rx, options: [.caseInsensitive]) else { return false }
+            return re.firstMatch(in: url, options: [], range: fullRange) != nil
         }
-        for pattern in include {
-            if let rx = matchPattern(pattern),
-               url.range(of: rx, options: [.regularExpression, .caseInsensitive]) != nil {
-                return true
-            }
-        }
-        return false
+        for pattern in exclude where hit(pattern) { return false }
+        return include.contains(where: hit)
     }
 }

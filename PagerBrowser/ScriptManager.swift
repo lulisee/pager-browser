@@ -64,6 +64,11 @@ final class ScriptManager {
         // 文件可能来自其他 App / 文件 App（LSSupportsOpeningDocumentsInPlace），需要安全作用域
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey])
+        let size = values?.fileSize ?? 0
+        if size >= 5 * 1024 * 1024 {
+            return .failure(PagerError("无法读取文件（为空、过大或没有访问权限）"))
+        }
         guard let data = try? Data(contentsOf: url), !data.isEmpty, data.count < 5 * 1024 * 1024 else {
             return .failure(PagerError("无法读取文件（为空、过大或没有访问权限）"))
         }
@@ -75,7 +80,7 @@ final class ScriptManager {
     private func fetchRemote(_ urlString: String, completion: @escaping (Result<String, PagerError>) -> Void) {
         func fail(_ msg: String) { DispatchQueue.main.async { completion(.failure(PagerError(msg))) } }
         guard let url = URL(string: urlString.trimmingCharacters(in: .whitespaces)),
-              let scheme = url.scheme, scheme.hasPrefix("http") else {
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             fail("请输入有效的 http/https 直链")
             return
         }
@@ -107,9 +112,11 @@ final class ScriptManager {
 
     func update(_ script: UserScript, code: String? = nil) {
         guard let idx = scripts.firstIndex(where: { $0.id == script.id }) else { return }
-        let source = code ?? script.source
+        // 以当前存储项为基准，避免用过期副本覆盖掉期间用户刚切换的启用状态
+        let current = scripts[idx]
+        let source = code ?? current.source
         let meta = ScriptParse.metadata(from: source)
-        var item = script
+        var item = current
         item.source = source
         item.name = meta.name
         item.version = meta.version
@@ -144,12 +151,15 @@ final class ScriptManager {
             guard let urlStr = script.sourceURL else { continue }
             group.enter()
             fetchRemote(urlStr) { [weak self] result in
-                if case .success(let code) = result {
+                switch result {
+                case .success(let code):
                     let fresh = ScriptParse.metadata(from: code)
                     if fresh.version != script.version {
                         self?.update(script, code: code)
                         lock.lock(); updated += 1; lock.unlock()
                     }
+                case .failure(let err):
+                    AppSettings.shared.addLog("检查更新失败：\(script.name) - \(err.message)", source: "ScriptManager")
                 }
                 group.leave()
             }

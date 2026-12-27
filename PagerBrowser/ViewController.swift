@@ -18,7 +18,6 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
     private let nextButton = UIButton(type: .system)
     private let pageLabel = UILabel()
 
-    private var pickerActive = false
     private var lastTabTitles: [String] = []
 
     override func viewDidLoad() {
@@ -181,22 +180,30 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
 
     private func closeTab(at index: Int) {
         guard tabs.indices.contains(index) else { return }
+        let wasCurrent = index == currentIndex
         let tab = tabs.remove(at: index)
         tab.webView.removeFromSuperview()
-        if tabs.isEmpty { addNewTab(); return }
-        if currentIndex >= tabs.count { currentIndex = tabs.count - 1 }
-        else if index < currentIndex { currentIndex -= 1 }
-        switchTo(currentIndex)
+        if tabs.isEmpty {
+            currentIndex = 0
+            addNewTab()
+            return
+        }
+        if wasCurrent {
+            // 关掉当前标签：显示它后面（或最后一个）标签
+            if currentIndex >= tabs.count { currentIndex = tabs.count - 1 }
+            switchTo(currentIndex)
+        } else {
+            if index < currentIndex { currentIndex -= 1 }
+            rebuildTabStrip()
+            updateUI()
+        }
     }
 
     private func switchTo(_ index: Int) {
         guard tabs.indices.contains(index) else { return }
-        if pickerActive {
-            pickerActive = false
-            current?.webView.evaluateJavaScript("if(window.__pagerPicker) window.__pagerPicker.off();",
-                                                completionHandler: nil)
-        }
-        current?.webView.removeFromSuperview()
+        current?.stopPicker()
+        // 清空容器里所有旧 webView，避免关闭其他标签/切换时残留下层幽灵视图
+        webContainer.subviews.forEach { $0.removeFromSuperview() }
         currentIndex = index
         let tab = tabs[index]
         let wv = tab.webView
@@ -211,6 +218,7 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
 
     private func rebuildTabStrip() {
         tabStack.arrangedSubviews.forEach { if $0.tag != 999 { $0.removeFromSuperview() } }
+        lastTabTitles = tabs.map { $0.title }
         for (idx, tab) in tabs.enumerated() {
             let btn = UIButton(type: .system)
             let text = tab.title.isEmpty ? "标签 \(idx + 1)" : tab.title
@@ -240,8 +248,11 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         let ac = UIAlertController(title: "标签操作", message: tabs[idx].title, preferredStyle: .actionSheet)
         ac.addAction(UIAlertAction(title: "关闭此标签", style: .destructive) { [weak self] _ in self?.closeTab(at: idx) })
         ac.addAction(UIAlertAction(title: "关闭其他标签", style: .default) { [weak self] _ in
-            guard let self = self else { return }
-            self.tabs = [self.tabs[idx]]
+            guard let self = self, self.tabs.indices.contains(idx) else { return }
+            let keep = self.tabs[idx]
+            self.current?.stopPicker()
+            self.tabs = [keep]
+            self.currentIndex = 0
             self.switchTo(0)
         })
         ac.addAction(UIAlertAction(title: "取消", style: .cancel))
@@ -261,13 +272,10 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
     @objc private func sharePage() { current?.sharePage() }
 
     @objc private func togglePicker() {
-        pickerActive.toggle()
-        if pickerActive { current?.togglePicker(); showToast("已进入点选屏蔽模式") }
-        else {
-            current?.webView.evaluateJavaScript("if(window.__pagerPicker) window.__pagerPicker.off();",
-                                                completionHandler: nil)
-            showToast("已退出点选模式")
-        }
+        guard let tab = current else { return }
+        let entering = !tab.pickerActive
+        tab.togglePicker()
+        showToast(entering ? "已进入点选屏蔽模式" : "已退出点选模式")
     }
 
     @objc private func findInPage() {
@@ -332,7 +340,14 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         present(ac, animated: true)
     }
 
-    private func pushPanel(_ vc: UIViewController) {
+    private func pushPanel(_ vc: UIViewController, attempt: Int = 0) {
+        // 从 actionSheet 动作里点出来时，sheet 尚在收起动画中；立刻 present 会因 "already presenting" 静默失败
+        if presentedViewController != nil && attempt < 10 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                self?.pushPanel(vc, attempt: attempt + 1)
+            }
+            return
+        }
         let nav = UINavigationController(rootViewController: vc)
         nav.modalPresentationStyle = .pageSheet
         if let sheet = nav.sheetPresentationController {
@@ -370,7 +385,9 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
             textField.resignFirstResponder(); return true
         }
         textField.resignFirstResponder()
-        if raw.contains(" ") || !raw.contains(".") {
+        let lower = raw.lowercased()
+        let looksLikeURL = raw.contains(".") || raw.contains("://") || lower.hasPrefix("localhost")
+        if raw.contains(" ") || !looksLikeURL {
             current?.search(raw)
         } else {
             let target = URL(string: raw) ?? URL(string: "https://" + (raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? raw))
@@ -394,7 +411,8 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         }
         progressBar.setProgress(Float(tab.estimatedProgress), animated: true)
         progressBar.isHidden = tab.estimatedProgress >= 0.999
-        let isBing = tab.url.host?.lowercased().contains("bing.com") ?? false
+        let host = tab.url.host?.lowercased() ?? ""
+        let isBing = host == "bing.com" || host.hasSuffix(".bing.com")
         let showPaging = AppSettings.shared.bingPagination && isBing && AppSettings.shared.desktopMode
         pagingBar.isHidden = !showPaging
         prevButton.isEnabled = tab.prevPageURL != nil
@@ -410,13 +428,14 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
     }
 
     func tabDidUpdate(_ tab: BrowserTab) {
-        guard tab === current else { return }
-        updateUI()
+        // 标题变化（包括后台标签加载完成）都要同步到标签条，不能只处理当前标签
         let titles = tabs.map { $0.title }
         if titles != lastTabTitles {
             lastTabTitles = titles
             rebuildTabStrip()
         }
+        guard tab === current else { return }
+        updateUI()
     }
 
     func tab(_ tab: BrowserTab, didRequestNewTab url: URL) {
@@ -426,9 +445,9 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
     }
 
     func tab(_ tab: BrowserTab, didPickBlockSelector selector: String, host: String, text: String) {
-        pickerActive = false
+        tab.pickerActive = false
         // 规则统一挂到当前主页面的域名下，避免在 iframe 中点选后规则挂错域名
-        let effectiveHost = tab.url.host ?? host
+        let effectiveHost = (tab.url.host ?? host).lowercased()
         RuleManager.shared.add(selector: selector, host: effectiveHost)
         // 用该域名下的完整规则重建样式表，避免后一条把前一条覆盖掉
         let all = RuleManager.shared.selectors(forHost: effectiveHost)
@@ -475,7 +494,9 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
                                    preferredStyle: .alert)
         ac.addAction(UIAlertAction(title: "分享 / 另存为", style: .default) { [weak self] _ in
             guard let self = self else { return }
-            DownloadManager.share(fileURL: URL(fileURLWithPath: rec.localPath), from: self)
+            presentAfterDismiss(from: self) {
+                DownloadManager.share(fileURL: URL(fileURLWithPath: rec.localPath), from: self)
+            }
         })
         ac.addAction(UIAlertAction(title: "稍后", style: .cancel))
         present(ac, animated: true)

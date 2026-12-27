@@ -36,9 +36,9 @@ final class AppSettings {
     static let homeURL = URL(string: "https://www.bing.com/")!
 
     static func bingSearchURL(_ query: String) -> URL? {
-        // urlQueryAllowed 会放行 & = + ? #，必须剔除，否则关键词里的这些字符会破坏查询串
+        // urlQueryAllowed 会放行 & = + ? # %，必须剔除，否则关键词里的这些字符会破坏查询串
         var cs = CharacterSet.urlQueryAllowed
-        cs.remove(charactersIn: "&=+?#")
+        cs.remove(charactersIn: "&=+?#%")
         let encoded = query.addingPercentEncoding(withAllowedCharacters: cs) ?? query
         return URL(string: "https://www.bing.com/search?q=" + encoded)
     }

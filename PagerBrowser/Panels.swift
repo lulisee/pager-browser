@@ -13,6 +13,8 @@ private func copyText(_ text: String) {
 private func shareText(_ text: String, from vc: UIViewController) {
     let ac = UIActivityViewController(activityItems: [text], applicationActivities: nil)
     ac.popoverPresentationController?.sourceView = vc.view
+    ac.popoverPresentationController?.sourceRect = CGRect(x: vc.view.bounds.midX, y: vc.view.bounds.midY,
+                                                           width: 1, height: 1)
     vc.present(ac, animated: true)
 }
 
@@ -20,6 +22,18 @@ private func showMessage(_ msg: String, from vc: UIViewController) {
     let ac = UIAlertController(title: nil, message: msg, preferredStyle: .alert)
     ac.addAction(UIAlertAction(title: "好", style: .default))
     vc.present(ac, animated: true)
+}
+
+/// 在 actionSheet 刚被点击、尚未完全收起时，直接 present 新弹窗会失败（"already presenting"）。
+/// 这里轮询等待当前弹窗消失后再执行；最多约 1.6 秒，超时也执行避免功能彻底失效。
+func presentAfterDismiss(from vc: UIViewController, attempt: Int = 0, _ block: @escaping () -> Void) {
+    if vc.presentedViewController == nil || attempt >= 8 {
+        block()
+        return
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+        presentAfterDismiss(from: vc, attempt: attempt + 1, block)
+    }
 }
 
 // MARK: - UA 与浏览器设置
@@ -76,7 +90,7 @@ final class UAViewController: UITableViewController {
             cell.textLabel?.text = "启用点选屏蔽规则"
             cell.accessoryView = sw(s.elementBlock, #selector(toggleBlock))
         case .privateMode:
-            cell.textLabel?.text = "隐私模式（下次启动生效）"
+            cell.textLabel?.text = "隐私模式（新标签页生效）"
             cell.accessoryView = sw(s.privateMode, #selector(togglePrivate))
         case .clearHistory:
             cell.textLabel?.text = "清除浏览历史"
@@ -99,15 +113,21 @@ final class UAViewController: UITableViewController {
                 })
             }
             ac.addAction(UIAlertAction(title: "手动输入完整 UA", style: .default) { [weak self] _ in
-                let a = UIAlertController(title: "自定义 User-Agent", message: nil, preferredStyle: .alert)
-                a.addTextField { $0.text = s.customUA }
-                a.addAction(UIAlertAction(title: "保存", style: .default) { _ in
-                    s.customUA = a.textFields?.first?.text ?? s.customUA
-                    s.useCustomUA = true
-                    self?.tableView.reloadData(); self?.changed()
-                })
-                a.addAction(UIAlertAction(title: "取消", style: .cancel))
-                self?.present(a, animated: true)
+                guard let self = self else { return }
+                presentAfterDismiss(from: self) {
+                    let a = UIAlertController(title: "自定义 User-Agent", message: nil, preferredStyle: .alert)
+                    a.addTextField { $0.text = s.customUA }
+                    a.addAction(UIAlertAction(title: "保存", style: .default) { _ in
+                        let input = (a.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !input.isEmpty {
+                            s.customUA = input
+                            s.useCustomUA = true
+                        }
+                        self.tableView.reloadData(); self.changed()
+                    })
+                    a.addAction(UIAlertAction(title: "取消", style: .cancel))
+                    self.present(a, animated: true)
+                }
             })
             ac.addAction(UIAlertAction(title: "取消", style: .cancel))
             ac.popoverPresentationController?.sourceView = view
@@ -150,22 +170,26 @@ final class RuleListViewController: UITableViewController {
         let ac = UIAlertController(title: "规则管理", message: nil, preferredStyle: .actionSheet)
         ac.addAction(UIAlertAction(title: "导出规则 JSON", style: .default) { [weak self] _ in
             guard let self = self else { return }
-            shareText(RuleManager.shared.exportJSON(), from: self)
+            let text = RuleManager.shared.exportJSON()
+            presentAfterDismiss(from: self) { shareText(text, from: self) }
         })
         ac.addAction(UIAlertAction(title: "导入规则 JSON", style: .default) { [weak self] _ in
-            let a = UIAlertController(title: "粘贴规则 JSON", message: nil, preferredStyle: .alert)
-            a.addTextField { $0.placeholder = "{\"example.com\":[\".ad\"]}" }
-            a.addAction(UIAlertAction(title: "导入", style: .default) { [weak self] _ in
-                guard let self = self else { return }
-                let ok = RuleManager.shared.importJSON(a.textFields?.first?.text ?? "")
-                if ok { NotificationCenter.default.post(name: .pagerRulesChanged, object: nil) }
-                self.tableView.reloadData()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                    showMessage(ok ? "导入成功" : "JSON 格式无效", from: self)
-                }
-            })
-            a.addAction(UIAlertAction(title: "取消", style: .cancel))
-            self?.present(a, animated: true)
+            guard let self = self else { return }
+            presentAfterDismiss(from: self) {
+                let a = UIAlertController(title: "粘贴规则 JSON", message: nil, preferredStyle: .alert)
+                a.addTextField { $0.placeholder = "{\"example.com\":[\".ad\"]}" }
+                a.addAction(UIAlertAction(title: "导入", style: .default) { [weak self] _ in
+                    guard let self = self else { return }
+                    let ok = RuleManager.shared.importJSON(a.textFields?.first?.text ?? "")
+                    if ok { NotificationCenter.default.post(name: .pagerRulesChanged, object: nil) }
+                    self.tableView.reloadData()
+                    presentAfterDismiss(from: self) {
+                        showMessage(ok ? "导入成功" : "JSON 格式无效", from: self)
+                    }
+                })
+                a.addAction(UIAlertAction(title: "取消", style: .cancel))
+                self.present(a, animated: true)
+            }
         })
         ac.addAction(UIAlertAction(title: "取消", style: .cancel))
         ac.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItem
@@ -269,9 +293,13 @@ final class CookieViewController: UIViewController, UITableViewDelegate, UITable
         let store = tab?.webView.configuration.websiteDataStore.httpCookieStore
             ?? WKWebsiteDataStore.default().httpCookieStore
         store.getAllCookies { [weak self] list in
-            self?.cookies = list.sorted { $0.domain < $1.domain }
-            self?.infoLabel.text = "当前会话共 \(list.count) 条 Cookie（含 HttpOnly），仅本 App 内"
-            self?.tableView.reloadData()
+            let sorted = list.sorted { $0.domain < $1.domain }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.cookies = sorted
+                self.infoLabel.text = "当前会话共 \(list.count) 条 Cookie（含 HttpOnly），仅本 App 内"
+                self.tableView.reloadData()
+            }
         }
     }
 
@@ -283,15 +311,18 @@ final class CookieViewController: UIViewController, UITableViewDelegate, UITable
         let ac = UIAlertController(title: "导出 Cookie", message: nil, preferredStyle: .actionSheet)
         ac.addAction(UIAlertAction(title: "复制为 Netscape 格式", style: .default) { [weak self] _ in
             guard let self = self else { return }
-            copyText(self.netscape()); showMessage("已复制", from: self)
+            copyText(self.netscape())
+            presentAfterDismiss(from: self) { showMessage("已复制", from: self) }
         })
         ac.addAction(UIAlertAction(title: "复制为 JSON", style: .default) { [weak self] _ in
             guard let self = self else { return }
-            copyText(self.json()); showMessage("已复制", from: self)
+            copyText(self.json())
+            presentAfterDismiss(from: self) { showMessage("已复制", from: self) }
         })
         ac.addAction(UIAlertAction(title: "分享 JSON 文件", style: .default) { [weak self] _ in
             guard let self = self else { return }
-            shareText(self.json(), from: self)
+            let text = self.json()
+            presentAfterDismiss(from: self) { shareText(text, from: self) }
         })
         ac.addAction(UIAlertAction(title: "取消", style: .cancel))
         ac.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItem
@@ -381,8 +412,11 @@ final class DownloadListViewController: UITableViewController {
         title = "嗅探到的文件"
         navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done,
                                                            target: self, action: #selector(close))
+        NotificationCenter.default.addObserver(self, selector: #selector(reloadList),
+                                               name: .pagerDownloadFinished, object: nil)
     }
     @objc private func close() { dismiss(animated: true) }
+    @objc private func reloadList() { tableView.reloadData() }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { records.count }
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {

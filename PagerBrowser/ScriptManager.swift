@@ -61,9 +61,13 @@ final class ScriptManager {
     }
 
     func addLocalFile(_ url: URL) -> Result<UserScript, PagerError> {
-        guard let code = try? String(contentsOf: url, encoding: .utf8) else {
-            return .failure(PagerError("无法读取文件（请使用 UTF-8 编码的 .user.js）"))
+        // 文件可能来自其他 App / 文件 App（LSSupportsOpeningDocumentsInPlace），需要安全作用域
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url), !data.isEmpty, data.count < 5 * 1024 * 1024 else {
+            return .failure(PagerError("无法读取文件（为空、过大或没有访问权限）"))
         }
+        let code = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
         return add(code: code, origin: "local", sourceURL: url.absoluteString)
     }
 

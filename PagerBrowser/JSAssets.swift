@@ -7,6 +7,7 @@ enum JSAssets {
     /// Bing 桌面版移动化排版：隐藏侧栏/广告，把结果列表收窄为单列
     static let bingMobileCSS = #"""
     (function(){
+      if(!document.head) return;
       var css = [
         '#b_header{padding:6px 10px !important;min-height:0 !important;background:#fff !important;}',
         '#b_header .b_logo{transform:scale(.82);transform-origin:left center;}',
@@ -34,7 +35,8 @@ enum JSAssets {
         '.login-modal','#login-modal','.modal-login','.login-dialog','.login_box',
         '[class*="login-modal"]','[class*="login-dialog"]','[class*="login_pop"]',
         '[id*="loginModal"]','[id*="loginBox"]','.passport-login','.csdn-login',
-        '.login-mask','.modal-mask','.mask-login'
+        '.passport-login-container','#passportbox','.login-box','.login-container',
+        '.login-mask','.modal-mask','.mask-login','.mask'
       ].join(',');
       function kill(){
         try{
@@ -68,6 +70,7 @@ enum JSAssets {
         let joined = escaped.joined(separator: ",")
         return #"""
         (function(){
+          if(!document.head) return;
           var css = '@@RULES@@{display:none !important;}';
           var s = document.getElementById('pager-block-css');
           if(!s){ s = document.createElement('style'); s.id='pager-block-css'; document.head.appendChild(s); }
@@ -80,7 +83,7 @@ enum JSAssets {
     static let pickerJS = #"""
     (function(){
       if(window.__pagerPicker){ window.__pagerPicker.off(); return; }
-      var hl = null;
+      var hl = null, sx = 0, sy = 0, dragged = false;
       function esc(s){ return String(s).replace(/([^a-zA-Z0-9_-])/g,'\\$1'); }
       function selectorOf(el){
         if(!el || el === document.body || el === document.documentElement) return '';
@@ -102,7 +105,14 @@ enum JSAssets {
         }
         return parts.join(' > ');
       }
+      function onStart(e){
+        if(e.touches && e.touches[0]){ sx = e.touches[0].clientX; sy = e.touches[0].clientY; dragged = false; }
+      }
       function onMove(e){
+        if(e.touches && e.touches[0]){
+          var dx = e.touches[0].clientX - sx, dy = e.touches[0].clientY - sy;
+          if(dx*dx + dy*dy > 144) dragged = true;
+        }
         var t = e.target;
         if(!t || t.id === 'pager-picker-bar') return;
         if(hl) hl.style.outline = '';
@@ -111,6 +121,7 @@ enum JSAssets {
         hl.style.outlineOffset = '-2px';
       }
       function onPick(e){
+        if(dragged){ dragged = false; return; }
         var t = e.target;
         if(!t || t.id === 'pager-picker-bar') return;
         e.preventDefault(); e.stopPropagation();
@@ -125,6 +136,7 @@ enum JSAssets {
         off();
       }
       function off(){
+        document.removeEventListener('touchstart', onStart, true);
         document.removeEventListener('touchmove', onMove, true);
         document.removeEventListener('mousemove', onMove, true);
         document.removeEventListener('touchend', onPick, true);
@@ -141,6 +153,7 @@ enum JSAssets {
       bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#1358AC;color:#fff;font:14px/1.4 -apple-system,sans-serif;text-align:center;padding:10px 12px;';
       bar.addEventListener('click', off);
       document.documentElement.appendChild(bar);
+      document.addEventListener('touchstart', onStart, true);
       document.addEventListener('touchmove', onMove, true);
       document.addEventListener('mousemove', onMove, true);
       document.addEventListener('touchend', onPick, true);
@@ -153,9 +166,17 @@ enum JSAssets {
     static func bridgeJS(gmValues: [String: String]) -> String {
         let json = (try? JSONSerialization.data(withJSONObject: gmValues)) ?? Data("{}".utf8)
         let jsonStr = String(data: json, encoding: .utf8) ?? "{}"
-        let escaped = jsonStr.replacingOccurrences(of: "'", with: "\\'")
+        // 嵌入到 JS 单引号字符串：反斜杠、单引号、换行都必须转义，否则 JSON.parse 会失败
+        let escaped = jsonStr
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
         return #"""
         (function(){
+          window.__pagerReady = true;
           function post(obj){
             if(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pagerBridge){
               try{ window.webkit.messageHandlers.pagerBridge.postMessage(obj); }catch(e){}
@@ -176,16 +197,30 @@ enum JSAssets {
           };
           window.GM_xmlhttpRequest = function(detail){
             var id = 'gm_' + Date.now() + '_' + Math.floor(Math.random()*100000);
-            if(detail && typeof detail.onload === 'function') window.__gmCallbacks[id] = detail.onload;
+            window.__gmCallbacks[id] = {
+              onload: detail && typeof detail.onload === 'function' ? detail.onload : null,
+              onerror: detail && typeof detail.onerror === 'function' ? detail.onerror : null,
+              ontimeout: detail && typeof detail.ontimeout === 'function' ? detail.ontimeout : null
+            };
             post({action:'gmXHR', id:id, method:detail.method||'GET', url:detail.url,
                   headers:detail.headers||{}, data:detail.data||null, responseType:detail.responseType||'text'});
-            return {abort:function(){ post({action:'gmAbort', id:id}); }};
+            return {abort:function(){
+              delete window.__gmCallbacks[id];
+              post({action:'gmAbort', id:id});
+            }};
           };
+          var __lastErrAt = 0;
+          function reportError(msg){
+            var now = Date.now();
+            if(now - __lastErrAt < 1000) return;   // 页面报错可能刷屏，最多每秒记一条
+            __lastErrAt = now;
+            post({action:'log', source:'Page', message:String(msg).slice(0, 500)});
+          }
           window.addEventListener('error', function(e){
-            post({action:'log', source:'Page', message:String(e.message||'') + ' @ ' + String(e.filename||'').slice(-60) + ':' + String(e.lineno||'')});
+            reportError(String(e.message||'') + ' @ ' + String(e.filename||'').slice(-60) + ':' + String(e.lineno||''));
           });
           window.addEventListener('unhandledrejection', function(e){
-            post({action:'log', source:'Promise', message:String(e.reason||'unhandled rejection')});
+            reportError(String(e.reason||'unhandled rejection'));
           });
         })();
         """#.replacingOccurrences(of: "@@GM@@", with: escaped)
@@ -224,13 +259,14 @@ enum JSAssets {
           var a = e.target;
           while(a && a.tagName !== 'A') a = a.parentElement;
           if(!a) return;
-          var href = a.getAttribute('href') || '';
+          var rawHref = a.getAttribute('href') || '';
+          var absHref = a.href || '';
           var dl = a.hasAttribute('download');
-          if(!dl && href.indexOf('blob:') !== 0 && href.indexOf('data:') !== 0) return;
+          if(!dl && rawHref.indexOf('blob:') !== 0 && rawHref.indexOf('data:') !== 0) return;
           var name = a.getAttribute('download') || (a.innerText || '').trim().slice(0,60) || 'download';
-          if(href.indexOf('blob:') === 0){
+          if(rawHref.indexOf('blob:') === 0){
             e.preventDefault();
-            fetch(href).then(function(r){ return r.blob(); }).then(function(b){
+            fetch(rawHref).then(function(r){ return r.blob(); }).then(function(b){
               if(b.size > 20 * 1024 * 1024) return;
               var fr = new FileReader();
               fr.onload = function(){
@@ -242,8 +278,17 @@ enum JSAssets {
               };
               fr.readAsDataURL(b);
             }).catch(function(){});
-          } else if (dl && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pagerBridge) {
-            window.webkit.messageHandlers.pagerBridge.postMessage({action:'linkDownload', name:name, url:href});
+          } else if (rawHref.indexOf('data:') === 0) {
+            e.preventDefault();
+            var m = rawHref.match(/^data:([^,]*?)(;base64)?,(.*)$/i);
+            if(m && m[2] && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pagerBridge){
+              window.webkit.messageHandlers.pagerBridge.postMessage({
+                action:'blobDownload', name:name, mime:m[1] || 'application/octet-stream', base64:m[3] || ''
+              });
+            }
+          } else if (dl && absHref && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pagerBridge) {
+            e.preventDefault();
+            window.webkit.messageHandlers.pagerBridge.postMessage({action:'linkDownload', name:name, url:absHref});
           }
         }catch(err){}
       }, true);
@@ -253,12 +298,15 @@ enum JSAssets {
     /// 读取 Bing 桌面版「下一页 / 上一页」链接
     static let bingPaginationJS = #"""
     (function(){
-      function href(sel){
-        var a = document.querySelector(sel);
-        return a ? a.href : '';
+      function pick(sels){
+        for(var i=0;i<sels.length;i++){
+          var a = document.querySelector(sels[i]);
+          if(a && a.href && /^https?:/i.test(a.href)) return a.href;
+        }
+        return '';
       }
-      var next = href('a.sb_pagN') || href('.b_widePag[title*="下一页"]') || '';
-      var prev = href('a.sb_pagP') || '';
+      var next = pick(['a.sb_pagN','a[title="下一页"]','a[aria-label="下一页"]','a[aria-label="Next page"]','.b_widePag[title*="下一页"]']);
+      var prev = pick(['a.sb_pagP','a[title="上一页"]','a[aria-label="上一页"]','a[aria-label="Previous page"]']);
       if(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pagerBridge){
         window.webkit.messageHandlers.pagerBridge.postMessage({action:'pagination', next:next, prev:prev});
       }
@@ -267,8 +315,14 @@ enum JSAssets {
 
     /// 按 @run-at 包装用户脚本
     static func wrapUserScript(_ script: UserScript) -> (source: String, injectionTime: WKUserScriptInjectionTime) {
-        let body = script.source
+        // 前后各留换行：避免脚本最后一行是 // 注释时把后面的 }catch 吃掉
+        let body = "\n" + script.source + "\n"
         let time: WKUserScriptInjectionTime = script.runAt == "document-start" ? .atDocumentStart : .atDocumentEnd
+        let safeName = script.name
+            .replacingOccurrences(of: "\\", with: "")
+            .replacingOccurrences(of: "'", with: "")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
         let wrapped: String
         if script.runAt == "document-idle" {
             wrapped = #"""
@@ -282,7 +336,7 @@ enum JSAssets {
               else window.addEventListener('load', function(){ setTimeout(run, 60); }, {once:true});
             })();
             """#.replacingOccurrences(of: "@@BODY@@", with: body)
-                .replacingOccurrences(of: "@@NAME@@", with: script.name.replacingOccurrences(of: "'", with: ""))
+                .replacingOccurrences(of: "@@NAME@@", with: safeName)
         } else {
             wrapped = #"""
             (function(){ try{ @@BODY@@ }catch(e){
@@ -291,7 +345,7 @@ enum JSAssets {
               }
             }})();
             """#.replacingOccurrences(of: "@@BODY@@", with: body)
-                .replacingOccurrences(of: "@@NAME@@", with: script.name.replacingOccurrences(of: "'", with: ""))
+                .replacingOccurrences(of: "@@NAME@@", with: safeName)
         }
         return (wrapped, time)
     }

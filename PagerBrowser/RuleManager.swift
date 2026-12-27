@@ -24,7 +24,6 @@ final class RuleManager {
     private func save() {
         guard let data = try? JSONEncoder().encode(rules) else { return }
         try? data.write(to: fileURL, options: .atomic)
-        NotificationCenter.default.post(name: .pagerRulesChanged, object: nil)
     }
 
     var all: [String: [String]] { rules }
@@ -51,6 +50,7 @@ final class RuleManager {
     func removeHost(_ host: String) {
         rules.removeValue(forKey: host)
         save()
+        NotificationCenter.default.post(name: .pagerRulesChanged, object: nil)
     }
 
     func selectors(forHost host: String) -> [String] {

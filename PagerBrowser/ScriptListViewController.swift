@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import UniformTypeIdentifiers
 
 final class ScriptListViewController: UITableViewController, UIDocumentPickerDelegate {
 
@@ -26,8 +27,8 @@ final class ScriptListViewController: UITableViewController, UIDocumentPickerDel
         let ac = UIAlertController(title: "添加油猴脚本", message: "新脚本默认关闭，请确认源码后启用",
                                    preferredStyle: .actionSheet)
         ac.addAction(UIAlertAction(title: "本地文件导入 (.user.js)", style: .default) { [weak self] _ in
-            let picker = UIDocumentPickerViewController(documentTypes: ["public.javascript-source", "public.plain-text"],
-                                                        in: .import)
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.plainText, .sourceCode],
+                                                        asCopy: true)
             picker.delegate = self
             picker.allowsMultipleSelection = true
             self?.present(picker, animated: true)
@@ -40,7 +41,7 @@ final class ScriptListViewController: UITableViewController, UIDocumentPickerDel
             self?.navigationController?.pushViewController(editor, animated: true)
         })
         ac.addAction(UIAlertAction(title: "取消", style: .cancel))
-        ac.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItem
+        ac.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItems?.first
         present(ac, animated: true)
     }
 
@@ -75,7 +76,14 @@ final class ScriptListViewController: UITableViewController, UIDocumentPickerDel
         } else { navigationItem.titleView = nil }
     }
 
-    private func alert(_ message: String) {
+    private func alert(_ message: String, attempt: Int = 0) {
+        // 前一个弹窗（选择器 / 输入框 / actionSheet）还在收起时先等待，避免 present 失败
+        if presentedViewController != nil, attempt < 5 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                self?.alert(message, attempt: attempt + 1)
+            }
+            return
+        }
         let ac = UIAlertController(title: "脚本管理器", message: message, preferredStyle: .alert)
         ac.addAction(UIAlertAction(title: "好", style: .default))
         present(ac, animated: true)
@@ -136,8 +144,8 @@ final class ScriptListViewController: UITableViewController, UIDocumentPickerDel
         guard items.indices.contains(sender.tag) else { return }
         let s = items[sender.tag]
         ScriptManager.shared.setEnabled(s.id, enabled: sender.isOn)
+        // 触发列表刷新 + 当前标签页重新加载以应用/停用脚本
         NotificationCenter.default.post(name: .pagerScriptsChanged, object: nil)
-        tableView.reloadRows(at: [IndexPath(row: sender.tag, section: 0)], with: .none)
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -149,8 +157,8 @@ final class ScriptListViewController: UITableViewController, UIDocumentPickerDel
                             commit editingStyle: UITableViewCell.EditingStyle,
                             forRowAt indexPath: IndexPath) {
         if editingStyle == .delete {
+            // 删除后统一通过通知刷新列表，避免 deleteRows 动画期间又被 reloadData 打断
             ScriptManager.shared.delete(items[indexPath.row].id)
-            tableView.deleteRows(at: [indexPath], with: .automatic)
             NotificationCenter.default.post(name: .pagerScriptsChanged, object: nil)
         }
     }

@@ -158,8 +158,11 @@ final class RuleListViewController: UITableViewController {
             a.addAction(UIAlertAction(title: "导入", style: .default) { [weak self] _ in
                 guard let self = self else { return }
                 let ok = RuleManager.shared.importJSON(a.textFields?.first?.text ?? "")
-                showMessage(ok ? "导入成功" : "JSON 格式无效", from: self)
+                if ok { NotificationCenter.default.post(name: .pagerRulesChanged, object: nil) }
                 self.tableView.reloadData()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    showMessage(ok ? "导入成功" : "JSON 格式无效", from: self)
+                }
             })
             a.addAction(UIAlertAction(title: "取消", style: .cancel))
             self?.present(a, animated: true)
@@ -192,7 +195,9 @@ final class RuleListViewController: UITableViewController {
             let host = hosts[indexPath.section]
             if let sel = RuleManager.shared.all[host]?[indexPath.row] {
                 RuleManager.shared.remove(host: host, selector: sel)
-                tableView.deleteRows(at: [indexPath], with: .automatic)
+                // 该域名下最后一条被删时整个 section 会消失，直接整体刷新更安全
+                tableView.reloadData()
+                NotificationCenter.default.post(name: .pagerRulesChanged, object: nil)
             }
         }
     }
@@ -272,7 +277,6 @@ final class CookieViewController: UIViewController, UITableViewDelegate, UITable
 
     @objc private func scanTokens() {
         tab?.scanTokens()
-        showMessage("正在扫描当前页面前端存储…", from: self)
     }
 
     @objc private func exportMenu() {
@@ -418,11 +422,11 @@ final class BookmarkHistoryViewController: UITableViewController {
                                                            target: self, action: #selector(close))
         navigationItem.titleView = segment
         segment.selectedSegmentIndex = 0
-        segment.addTarget(self, action: #selector(reload), for: .valueChanged)
+        segment.addTarget(self, action: #selector(segmentChanged), for: .valueChanged)
         tableView.rowHeight = 56
     }
     @objc private func close() { dismiss(animated: true) }
-    @objc private func reload() { tableView.reloadData() }
+    @objc private func segmentChanged() { tableView.reloadData() }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         isBookmark ? AppSettings.shared.bookmarks.count : AppSettings.shared.history.count

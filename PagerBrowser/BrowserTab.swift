@@ -33,29 +33,35 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
     var prevPageURL: URL?
 
     private let receiver = BridgeReceiver()
+    private var injectedHost: String?   // 最近一次注入脚本所针对的 host，避免重复重建
+    private var injectionRetriedURL: String?   // 注入自检重试记录，防止死循环
 
-    init(delegate: BrowserTabDelegate?) {
+    init(delegate: BrowserTabDelegate?, initialURL: URL? = nil) {
         self.delegate = delegate
         let config = WKWebViewConfiguration()
         config.websiteDataStore = AppSettings.shared.privateMode ? .nonPersistent() : .default()
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         config.preferences.minimumFontSize = 0
         let cc = WKUserContentController()
-        cc.add(receiver, name: "pagerPicker")
-        cc.add(receiver, name: "pagerBridge")
         config.userContentController = cc
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.allowsBackForwardNavigationGestures = true
         wv.allowsLinkPreview = true
         wv.scrollView.contentInsetAdjustmentBehavior = .automatic
         self.webView = wv
+        let start = initialURL ?? AppSettings.homeURL
+        self.url = start
         super.init()
+        // super.init 之后才能访问 self 的其他属性；用 webView 生效后的 contentController 注册消息通道
+        let liveCC = webView.configuration.userContentController
+        liveCC.add(receiver, name: "pagerPicker")
+        liveCC.add(receiver, name: "pagerBridge")
         receiver.tab = self
         wv.navigationDelegate = self
         wv.uiDelegate = self
         addProgressObserver()
-        reloadInjectedScripts(for: url)
-        load(url)
+        reloadInjectedScripts(for: start)
+        webView.load(URLRequest(url: start))
     }
 
     deinit {
@@ -80,7 +86,14 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
     // MARK: - 导航
 
     func load(_ target: URL) {
-        let u = target.absoluteString.hasPrefix("http") ? target : URL(string: "https://" + target.absoluteString) ?? target
+        let allowed = ["http", "https", "file", "about", "data"]
+        let scheme = target.scheme?.lowercased() ?? ""
+        let u: URL
+        if allowed.contains(scheme) {
+            u = target
+        } else {
+            u = URL(string: "https://" + target.absoluteString) ?? target
+        }
         url = u
         nextPageURL = nil
         prevPageURL = nil
@@ -120,16 +133,15 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var isBing: Bool {
         url.host?.lowercased().contains("bing.com") ?? false
     }
-    private var isCSDN: Bool {
-        url.host?.lowercased().contains("csdn.net") ?? false
-    }
 
     func reloadInjectedScripts(for target: URL) {
         applyUA()
         let cc = webView.configuration.userContentController
         cc.removeAllUserScripts()
         let s = AppSettings.shared
-        let host = target.host ?? ""
+        let host = (target.host ?? "").lowercased()
+        injectedHost = host
+        injectionRetriedURL = nil
 
         cc.addUserScript(WKUserScript(source: JSAssets.bridgeJS(gmValues: s.gmValues),
                                       injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -177,7 +189,13 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func findInPage(_ keyword: String) {
-        let escaped = keyword.replacingOccurrences(of: "'", with: "\\'")
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let escaped = trimmed
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\r")
         let js = #"""
         (function(){
           document.querySelectorAll('mark.pager-find').forEach(function(m){
@@ -232,12 +250,28 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         guard url.absoluteString.hasPrefix("http") else { return }
         let u = url
         let vc = UIActivityViewController(activityItems: [title, u], applicationActivities: nil)
-        if let root = UIApplication.shared.windows.first?.rootViewController {
+        if let root = topViewController() {
             vc.popoverPresentationController?.sourceView = root.view
             vc.popoverPresentationController?.sourceRect = CGRect(x: root.view.bounds.midX,
                                                                  y: root.view.bounds.midY, width: 1, height: 1)
             root.present(vc, animated: true)
         }
+    }
+
+    /// 当前最上层的可展示控制器（避免重复 present 失败）
+    private func topViewController() -> UIViewController? {
+        var top: UIViewController?
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        for scene in scenes {
+            if let key = scene.windows.first(where: { $0.isKeyWindow }) {
+                top = key.rootViewController
+                break
+            }
+        }
+        if top == nil { top = scenes.first?.windows.first?.rootViewController }
+        while let presented = top?.presentedViewController { top = presented }
+        if let nav = top as? UINavigationController { top = nav.visibleViewController ?? nav }
+        return top
     }
 
     // MARK: - JS 消息桥接
@@ -275,7 +309,13 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
             AppSettings.shared.addLog((dict["message"] as? String) ?? "unknown",
                                       source: (dict["source"] as? String) ?? "JS")
         case "tokens":
-            if let items = dict["items"] as? [[String: String]] {
+            if let raw = dict["items"] as? [[String: Any]] {
+                let items: [[String: String]] = raw.compactMap { d in
+                    guard let key = d["key"] as? String,
+                          let value = d["value"] as? String,
+                          let source = d["source"] as? String else { return nil }
+                    return ["key": key, "value": value, "source": source]
+                }
                 delegate?.tab(self, didScanTokens: items)
             }
         case "blobDownload":
@@ -310,11 +350,26 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
                 "error": error?.localizedDescription ?? ""
             ]
             let jsonData = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
-            let json = String(data: jsonData, encoding: .utf8) ?? "{}"
+            let json = (String(data: jsonData, encoding: .utf8) ?? "{}")
+                .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+                .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+            let safeID = id.filter { $0.isLetter || $0.isNumber || $0 == "_" }
+            let js = """
+            (function(){
+              var cb = window.__gmCallbacks && window.__gmCallbacks['\(safeID)'];
+              if(!cb) return;
+              delete window.__gmCallbacks['\(safeID)'];
+              var res = \(json);
+              try{
+                if(res.status === 0 && res.error){
+                  if(typeof cb.onerror === 'function') cb.onerror(res);
+                  else if(typeof cb.ontimeout === 'function') cb.ontimeout(res);
+                } else if(typeof cb.onload === 'function'){ cb.onload(res); }
+              }catch(e){}
+            })();
+            """
             DispatchQueue.main.async {
-                self?.webView.evaluateJavaScript(
-                    "if(window.__gmCallbacks && window.__gmCallbacks['\(id)']) { window.__gmCallbacks['\(id)'](\(json)); delete window.__gmCallbacks['\(id)']; }",
-                    completionHandler: nil)
+                self?.webView.evaluateJavaScript(js, completionHandler: nil)
             }
         }.resume()
     }
@@ -323,7 +378,9 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
             let host = self.url.host?.lowercased() ?? ""
             let matched = cookies.filter { c in
-                host == c.domain || host.hasSuffix("." + c.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")))
+                let domain = c.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                if domain.isEmpty { return false }
+                return host == domain || host.hasSuffix("." + domain)
             }
             completion(matched.map { "\($0.name)=\($0.value)" }.joined(separator: "; "))
         }
@@ -331,12 +388,9 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func startDownload(url: URL, name: String? = nil) {
         cookieHeader { header in
+            // 失败日志已在 DownloadManager 内记录，这里不再重复写
             DownloadManager.shared.download(url: url, suggestedName: name,
-                                            mime: "", cookieHeader: header) { result in
-                if case .failure(let err) = result {
-                    AppSettings.shared.addLog("下载失败：\(err.message)", source: "Download")
-                }
-            }
+                                            mime: "", cookieHeader: header, completion: nil)
         }
     }
 
@@ -351,17 +405,27 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
             decisionHandler(.allow); return
         }
         if scheme != "http" && scheme != "https" {
-            UIApplication.shared.open(target, options: [:], completionHandler: nil)
+            if UIApplication.shared.canOpenURL(target) {
+                UIApplication.shared.open(target, options: [:], completionHandler: nil)
+            }
             decisionHandler(.cancel); return
         }
         if navigationAction.navigationType == .linkActivated && navigationAction.targetFrame == nil {
             delegate?.tab(self, didRequestNewTab: target)
             decisionHandler(.cancel); return
         }
-        if target.absoluteString != url.absoluteString {
-            url = target
-            reloadInjectedScripts(for: target)
-            delegate?.tabDidUpdate(self)
+        // 只有主框架导航才更新当前 URL 与注入脚本；iframe 导航不能覆盖主文档配置
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? false
+        if isMainFrame {
+            let newHost = (target.host ?? "").lowercased()
+            if newHost != injectedHost {
+                url = target
+                reloadInjectedScripts(for: target)
+                delegate?.tabDidUpdate(self)
+            } else if target.absoluteString != url.absoluteString {
+                url = target
+                delegate?.tabDidUpdate(self)
+            }
         }
         decisionHandler(.allow)
     }
@@ -374,10 +438,20 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         let ext = resp.url?.pathExtension ?? ""
         let disp = (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
         let attachment = disp.lowercased().contains("attachment")
-        if !navigationResponse.isForMainFrame &&
-            (attachment || DownloadManager.isDownloadable(mime: mime, ext: ext)) {
+        // 主框架：只有明确 attachment 才下载，普通页面照常展示
+        if navigationResponse.isForMainFrame {
+            if attachment, let u = resp.url {
+                decisionHandler(.cancel)
+                startDownload(url: u)
+                return
+            }
+            decisionHandler(.allow)
+            return
+        }
+        // 子框架：按 MIME / 扩展名嗅探
+        if attachment || DownloadManager.isDownloadable(mime: mime, ext: ext) {
             decisionHandler(.cancel)
-            if let u = navigationResponse.request.url ?? resp.url {
+            if let u = resp.url {
                 startDownload(url: u)
             }
             return
@@ -388,30 +462,52 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         isLoading = true
         estimatedProgress = 0.05
+        nextPageURL = nil
+        prevPageURL = nil
         delegate?.tabDidUpdate(self)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isLoading = false
         estimatedProgress = 1
-        if let u = webView.url { url = u }
+        if let u = webView.url {
+            url = u
+            let h = (u.host ?? "").lowercased()
+            if h != injectedHost {
+                // 发生跨域重定向等情况时，为后续页面刷新注入配置（不重载当前页）
+                reloadInjectedScripts(for: u)
+            }
+        }
         if let t = webView.title, !t.isEmpty { title = t }
         if AppSettings.shared.bingPagination && isBing {
             webView.evaluateJavaScript(JSAssets.bingPaginationJS, completionHandler: nil)
         }
         AppSettings.shared.addHistory(title: title, url: url.absoluteString)
         delegate?.tabDidUpdate(self)
+        // 注入自检：若 bridgeJS 没有跑到（例如新文档未拾取到刚注册的脚本），重整一次并重载
+        let currentURLString = url.absoluteString
+        webView.evaluateJavaScript("!!window.__pagerReady") { [weak self] result, _ in
+            guard let self = self, let ready = result as? Bool, ready == false else { return }
+            guard self.injectionRetriedURL != currentURLString else { return }
+            self.reloadInjectedScripts(for: self.url)
+            self.injectionRetriedURL = currentURLString   // 必须在 reloadInjectedScripts 之后设置（它内部会清空）
+            self.webView.reload()
+        }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         isLoading = false
         delegate?.tabDidUpdate(self)
+        if (error as NSError).code == NSURLErrorCancelled { return }
         AppSettings.shared.addLog("加载失败：\(error.localizedDescription)", source: "Web")
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         isLoading = false
         delegate?.tabDidUpdate(self)
+        if (error as NSError).code != NSURLErrorCancelled {
+            AppSettings.shared.addLog("加载失败：\(error.localizedDescription)", source: "Web")
+        }
     }
 
     // MARK: - WKUIDelegate
@@ -456,8 +552,7 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func presentOnTop(_ ac: UIAlertController) {
-        var top = UIApplication.shared.windows.first?.rootViewController
-        while let presented = top?.presentedViewController { top = presented }
-        top?.present(ac, animated: true)
+        guard let top = topViewController(), top.presentedViewController == nil else { return }
+        top.present(ac, animated: true)
     }
 }

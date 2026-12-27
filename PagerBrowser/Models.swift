@@ -62,11 +62,16 @@ enum ScriptParse {
         var inHeader = false
 
         for rawLine in code.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = String(rawLine).trimmingCharacters(in: .whitespaces)
+            var line = String(rawLine).trimmingCharacters(in: .whitespaces)
+            // 油猴元数据行以 // 注释开头，需先剥掉注释符再判断
+            if line.hasPrefix("//") {
+                line = String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            }
             if line.hasPrefix("==UserScript==") { inHeader = true; continue }
             if line.hasPrefix("==/UserScript==") { break }
             guard inHeader, line.hasPrefix("@") else { continue }
-            let parts = line.dropFirst().split(separator: " ", maxSplits: 1)
+            // 兼容用空格或 Tab 分隔的元数据行
+            let parts = line.dropFirst().split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
             guard let key = parts.first.map(String.init) else { continue }
             let value = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : ""
             switch key {
@@ -87,9 +92,13 @@ enum ScriptParse {
     /// 将 @match / @include 的 glob 模式转为正则；@match 按 Chrome 语义要求协议与路径
     static func matchPattern(_ pattern: String) -> String? {
         var p = pattern.trimmingCharacters(in: .whitespaces)
-        if p.hasPrefix("@match ") { p = String(p.dropFirst(7)) }
-        if p.hasPrefix("@include ") { p = String(p.dropFirst(9)) }
+        if p.hasPrefix("@match ") { p = String(p.dropFirst(7)).trimmingCharacters(in: .whitespaces) }
+        if p.hasPrefix("@include ") { p = String(p.dropFirst(9)).trimmingCharacters(in: .whitespaces) }
         if p.isEmpty { return nil }
+        // 油猴 @include 允许直接写正则 /.../
+        if p.hasPrefix("/"), p.hasSuffix("/"), p.count > 2 {
+            return String(p.dropFirst().dropLast())
+        }
 
         let scheme: String
         let rest: String
@@ -115,13 +124,22 @@ enum ScriptParse {
         let pathPart = slashIdx.map { String(rest[$0...]) } ?? "/*"
 
         var hostRegex = ""
-        for ch in hostPart {
+        let chars = Array(hostPart)
+        var i = 0
+        // *.example.com 同时匹配 example.com 本身与任意子域名
+        if hostPart.hasPrefix("*.") {
+            hostRegex += "([^/]+\\.)?"
+            i = 2
+        }
+        while i < chars.count {
+            let ch = chars[i]
             switch ch {
             case "*": hostRegex += "[^/]*"
             case ".": hostRegex += "\\."
             case "?": hostRegex += "[^/]"
             default: hostRegex += NSRegularExpression.escapedPattern(for: String(ch))
             }
+            i += 1
         }
         var pathRegex = ""
         for ch in pathPart {

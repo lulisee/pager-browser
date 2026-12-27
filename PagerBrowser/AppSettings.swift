@@ -4,6 +4,7 @@ final class AppSettings {
     static let shared = AppSettings()
 
     private let ud = UserDefaults.standard
+    private let lock = NSRecursiveLock()
 
     enum Key: String {
         case desktopMode = "pager_desktop_mode"
@@ -35,7 +36,10 @@ final class AppSettings {
     static let homeURL = URL(string: "https://www.bing.com/")!
 
     static func bingSearchURL(_ query: String) -> URL? {
-        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+        // urlQueryAllowed 会放行 & = + ? #，必须剔除，否则关键词里的这些字符会破坏查询串
+        var cs = CharacterSet.urlQueryAllowed
+        cs.remove(charactersIn: "&=+?#")
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: cs) ?? query
         return URL(string: "https://www.bing.com/search?q=" + encoded)
     }
 
@@ -89,12 +93,21 @@ final class AppSettings {
         set { encode(newValue, key: .logs) }
     }
     var gmValues: [String: String] {
-        get { ud.dictionary(forKey: Key.gmValues.rawValue) as? [String: String] ?? [:] }
+        get {
+            guard let raw = ud.dictionary(forKey: Key.gmValues.rawValue) else { return [:] }
+            var out: [String: String] = [:]
+            for (k, v) in raw {
+                if let s = v as? String { out[k] = s }
+                else if let n = v as? NSNumber { out[k] = n.stringValue }
+            }
+            return out
+        }
         set { ud.set(newValue, forKey: Key.gmValues.rawValue) }
     }
 
     func addHistory(title: String, url: String) {
         guard !privateMode, let u = URL(string: url), u.scheme?.hasPrefix("http") == true else { return }
+        lock.lock(); defer { lock.unlock() }
         var list = history
         list.removeAll { $0.url == url }
         list.insert(HistoryItem(title: title, url: url, date: Date()), at: 0)
@@ -102,19 +115,24 @@ final class AppSettings {
     }
 
     func addLog(_ message: String, source: String = "System") {
+        let text = String(message.trimmingCharacters(in: .whitespacesAndNewlines).prefix(600))
+        guard !text.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
         var list = logs
-        list.insert(LogEntry(date: Date(), message: String(message.prefix(600)), source: source), at: 0)
+        list.insert(LogEntry(date: Date(), message: text, source: source), at: 0)
         logs = Array(list.prefix(200))
     }
 
-    func clearHistory() { history = [] }
-    func clearLogs() { logs = [] }
+    func clearHistory() { lock.lock(); history = []; lock.unlock() }
+    func clearLogs() { lock.lock(); logs = []; lock.unlock() }
 
     private func decode<T: Decodable>(_ type: T.Type, key: Key) -> T? {
+        lock.lock(); defer { lock.unlock() }
         guard let data = ud.data(forKey: key.rawValue) else { return nil }
         return try? JSONDecoder().decode(T.self, from: data)
     }
     private func encode<T: Encodable>(_ value: T, key: Key) {
+        lock.lock(); defer { lock.unlock() }
         guard let data = try? JSONEncoder().encode(value) else { return }
         ud.set(data, forKey: key.rawValue)
     }

@@ -52,11 +52,11 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         tabStack.translatesAutoresizingMaskIntoConstraints = false
         tabStrip.addSubview(tabStack)
         NSLayoutConstraint.activate([
-            tabStack.leadingAnchor.constraint(equalTo: tabStrip.leadingAnchor, constant: 8),
-            tabStack.trailingAnchor.constraint(equalTo: tabStrip.trailingAnchor, constant: -8),
-            tabStack.topAnchor.constraint(equalTo: tabStrip.topAnchor, constant: 6),
-            tabStack.bottomAnchor.constraint(equalTo: tabStrip.bottomAnchor, constant: -6),
-            tabStack.heightAnchor.constraint(equalTo: tabStrip.heightAnchor, constant: -12)
+            tabStack.leadingAnchor.constraint(equalTo: tabStrip.contentLayoutGuide.leadingAnchor, constant: 8),
+            tabStack.trailingAnchor.constraint(equalTo: tabStrip.contentLayoutGuide.trailingAnchor, constant: -8),
+            tabStack.topAnchor.constraint(equalTo: tabStrip.frameLayoutGuide.topAnchor, constant: 7),
+            tabStack.bottomAnchor.constraint(equalTo: tabStrip.frameLayoutGuide.bottomAnchor, constant: -7),
+            tabStack.heightAnchor.constraint(equalToConstant: 28)
         ])
 
         let addTabButton = UIButton(type: .system)
@@ -147,6 +147,11 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         main.axis = .vertical
         main.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(main)
+        // 可隐藏的 arrangedSubview：高度约束用 999，避免 StackView 折叠隐藏视图时冲突
+        let progressHeight = progressBar.heightAnchor.constraint(equalToConstant: 2)
+        progressHeight.priority = UILayoutPriority(999)
+        let pagingHeight = pagingBar.heightAnchor.constraint(equalToConstant: 44)
+        pagingHeight.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             main.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             main.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -155,8 +160,8 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
             tabStrip.heightAnchor.constraint(equalToConstant: 42),
             topRow.heightAnchor.constraint(equalToConstant: 36),
             toolbar.heightAnchor.constraint(equalToConstant: 38),
-            progressBar.heightAnchor.constraint(equalToConstant: 2),
-            pagingBar.heightAnchor.constraint(equalToConstant: 44)
+            progressHeight,
+            pagingHeight
         ])
         // 让网页容器在垂直 Stack 中吃掉剩余高度
         webContainer.setContentHuggingPriority(UILayoutPriority(1), for: .vertical)
@@ -186,18 +191,20 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
 
     private func switchTo(_ index: Int) {
         guard tabs.indices.contains(index) else { return }
+        if pickerActive {
+            pickerActive = false
+            current?.webView.evaluateJavaScript("if(window.__pagerPicker) window.__pagerPicker.off();",
+                                                completionHandler: nil)
+        }
         current?.webView.removeFromSuperview()
         currentIndex = index
         let tab = tabs[index]
         let wv = tab.webView
-        wv.translatesAutoresizingMaskIntoConstraints = false
+        // 用 autoresizing 代替约束，避免切换标签后旧约束残留在容器上
+        wv.translatesAutoresizingMaskIntoConstraints = true
+        wv.frame = webContainer.bounds
+        wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         webContainer.addSubview(wv)
-        NSLayoutConstraint.activate([
-            wv.leadingAnchor.constraint(equalTo: webContainer.leadingAnchor),
-            wv.trailingAnchor.constraint(equalTo: webContainer.trailingAnchor),
-            wv.topAnchor.constraint(equalTo: webContainer.topAnchor),
-            wv.bottomAnchor.constraint(equalTo: webContainer.bottomAnchor)
-        ])
         rebuildTabStrip()
         updateUI()
     }
@@ -366,16 +373,25 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         if raw.contains(" ") || !raw.contains(".") {
             current?.search(raw)
         } else {
-            current?.load(URL(string: raw) ?? URL(string: "https://" + raw)!)
+            let target = URL(string: raw) ?? URL(string: "https://" + (raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? raw))
+            if let target = target { current?.load(target) } else { current?.search(raw) }
         }
         return true
+    }
+
+    func textFieldDidEndEditing(_ textField: UITextField) {
+        // 取消输入时把地址栏恢复为当前页面地址
+        updateUI()
     }
 
     // MARK: - 状态同步
 
     private func updateUI() {
         guard let tab = current else { return }
-        if addressField.text != tab.url.absoluteString { addressField.text = tab.url.absoluteString }
+        // 用户正在输入地址栏时不覆盖其内容
+        if !addressField.isFirstResponder, addressField.text != tab.url.absoluteString {
+            addressField.text = tab.url.absoluteString
+        }
         progressBar.setProgress(Float(tab.estimatedProgress), animated: true)
         progressBar.isHidden = tab.estimatedProgress >= 0.999
         let isBing = tab.url.host?.lowercased().contains("bing.com") ?? false
@@ -404,16 +420,19 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
     }
 
     func tab(_ tab: BrowserTab, didRequestNewTab url: URL) {
-        let newTab = BrowserTab(delegate: self)
+        let newTab = BrowserTab(delegate: self, initialURL: url)
         tabs.append(newTab)
-        newTab.load(url)
         switchTo(tabs.count - 1)
     }
 
     func tab(_ tab: BrowserTab, didPickBlockSelector selector: String, host: String, text: String) {
         pickerActive = false
-        RuleManager.shared.add(selector: selector, host: host)
-        tab.webView.evaluateJavaScript(JSAssets.elementBlockCSS([selector]), completionHandler: nil)
+        // 规则统一挂到当前主页面的域名下，避免在 iframe 中点选后规则挂错域名
+        let effectiveHost = tab.url.host ?? host
+        RuleManager.shared.add(selector: selector, host: effectiveHost)
+        // 用该域名下的完整规则重建样式表，避免后一条把前一条覆盖掉
+        let all = RuleManager.shared.selectors(forHost: effectiveHost)
+        tab.webView.evaluateJavaScript(JSAssets.elementBlockCSS(all), completionHandler: nil)
         showToast("已屏蔽：\(String(text.prefix(20)))")
     }
 
@@ -443,13 +462,15 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         } else if let current = self.current {
             tab(current, didRequestNewTab: url)
         } else {
-            addNewTab()
-            tabs.last?.load(url)
+            let newTab = BrowserTab(delegate: self, initialURL: url)
+            tabs.append(newTab)
+            switchTo(tabs.count - 1)
         }
     }
 
     @objc private func handleDownloadFinished(_ note: Notification) {
         guard let rec = note.object as? DownloadRecord else { return }
+        guard presentedViewController == nil else { return }   // 已有弹窗时不叠加，记录仍在下载列表中
         let ac = UIAlertController(title: "已嗅探到文件", message: "\(rec.filename)（\(rec.size / 1024) KB）",
                                    preferredStyle: .alert)
         ac.addAction(UIAlertAction(title: "分享 / 另存为", style: .default) { [weak self] _ in

@@ -1,0 +1,6 @@
+.DS_Store
+build/
+DerivedData/
+*.xcarchive
+PagerBrowser.xcodeproj/
+PagerBrowser-TrollStore.ipa

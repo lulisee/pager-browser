@@ -1,0 +1,51 @@
+name: Build TrollStore IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen and ldid
+        run: brew install xcodegen ldid
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild \
+            -project PagerBrowser.xcodeproj \
+            -scheme PagerBrowser \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            -archivePath build/PagerBrowser.xcarchive \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            ONLY_ACTIVE_ARCH=NO
+
+      - name: Sign with ldid and package IPA
+        run: |
+          APP="build/PagerBrowser.xcarchive/Products/Applications/PagerBrowser.app"
+          test -f "$APP/PagerBrowser"
+          ldid -S "$APP/PagerBrowser"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry PagerBrowser-TrollStore.ipa Payload
+          unzip -t PagerBrowser-TrollStore.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: PagerBrowser-TrollStore-IPA
+          path: PagerBrowser-TrollStore.ipa
+          retention-days: 30

@@ -1,0 +1,121 @@
+import Foundation
+
+final class AppSettings {
+    static let shared = AppSettings()
+
+    private let ud = UserDefaults.standard
+
+    enum Key: String {
+        case desktopMode = "pager_desktop_mode"
+        case customUA = "pager_custom_ua"
+        case useCustomUA = "pager_use_custom_ua"
+        case bingPagination = "pager_bing_pagination"
+        case bingMobileCSS = "pager_bing_mobile_css"
+        case csdnBlock = "pager_csdn_block"
+        case elementBlock = "pager_element_block"
+        case privateMode = "pager_private_mode"
+        case bookmarks = "pager_bookmarks"
+        case history = "pager_history"
+        case logs = "pager_logs"
+        case gmValues = "pager_gm_values"
+        case showImages = "pager_show_images"
+    }
+
+    static let uaPresets: [(title: String, value: String)] = [
+        ("iPhone Safari 15.2 默认",
+         "Mozilla/5.0 (iPhone; CPU iPhone OS 15_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.2 Mobile/15E148 Safari/604.1"),
+        ("iPhone Chrome 移动版",
+         "Mozilla/5.0 (iPhone; CPU iPhone OS 15_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/120.0.6099.119 Mobile/15E148 Safari/604.1"),
+        ("Mac Safari 桌面版",
+         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.2 Safari/605.1.15"),
+        ("Windows Chrome 桌面版",
+         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+    ]
+
+    static let homeURL = URL(string: "https://www.bing.com/")!
+
+    static func bingSearchURL(_ query: String) -> URL? {
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+        return URL(string: "https://www.bing.com/search?q=" + encoded)
+    }
+
+    var desktopMode: Bool {
+        get { ud.object(forKey: Key.desktopMode.rawValue) == nil ? true : ud.bool(forKey: Key.desktopMode.rawValue) }
+        set { ud.set(newValue, forKey: Key.desktopMode.rawValue) }
+    }
+    var customUA: String {
+        get { ud.string(forKey: Key.customUA.rawValue) ?? uaPresets[2].value }
+        set { ud.set(newValue, forKey: Key.customUA.rawValue) }
+    }
+    var useCustomUA: Bool {
+        get { ud.bool(forKey: Key.useCustomUA.rawValue) }
+        set { ud.set(newValue, forKey: Key.useCustomUA.rawValue) }
+    }
+    var bingPagination: Bool {
+        get { ud.object(forKey: Key.bingPagination.rawValue) == nil ? true : ud.bool(forKey: Key.bingPagination.rawValue) }
+        set { ud.set(newValue, forKey: Key.bingPagination.rawValue) }
+    }
+    var bingMobileCSS: Bool {
+        get { ud.object(forKey: Key.bingMobileCSS.rawValue) == nil ? true : ud.bool(forKey: Key.bingMobileCSS.rawValue) }
+        set { ud.set(newValue, forKey: Key.bingMobileCSS.rawValue) }
+    }
+    var csdnBlock: Bool {
+        get { ud.object(forKey: Key.csdnBlock.rawValue) == nil ? true : ud.bool(forKey: Key.csdnBlock.rawValue) }
+        set { ud.set(newValue, forKey: Key.csdnBlock.rawValue) }
+    }
+    var elementBlock: Bool {
+        get { ud.object(forKey: Key.elementBlock.rawValue) == nil ? true : ud.bool(forKey: Key.elementBlock.rawValue) }
+        set { ud.set(newValue, forKey: Key.elementBlock.rawValue) }
+    }
+    var privateMode: Bool {
+        get { ud.bool(forKey: Key.privateMode.rawValue) }
+        set { ud.set(newValue, forKey: Key.privateMode.rawValue) }
+    }
+    var showImages: Bool {
+        get { ud.object(forKey: Key.showImages.rawValue) == nil ? true : ud.bool(forKey: Key.showImages.rawValue) }
+        set { ud.set(newValue, forKey: Key.showImages.rawValue) }
+    }
+
+    var bookmarks: [Bookmark] {
+        get { decode([Bookmark].self, key: .bookmarks) ?? [] }
+        set { encode(newValue, key: .bookmarks) }
+    }
+    var history: [HistoryItem] {
+        get { decode([HistoryItem].self, key: .history) ?? [] }
+        set { encode(newValue, key: .history) }
+    }
+    var logs: [LogEntry] {
+        get { decode([LogEntry].self, key: .logs) ?? [] }
+        set { encode(newValue, key: .logs) }
+    }
+    var gmValues: [String: String] {
+        get { ud.dictionary(forKey: Key.gmValues.rawValue) as? [String: String] ?? [:] }
+        set { ud.set(newValue, forKey: Key.gmValues.rawValue) }
+    }
+
+    func addHistory(title: String, url: String) {
+        guard !privateMode, let u = URL(string: url), u.scheme?.hasPrefix("http") == true else { return }
+        var list = history
+        list.removeAll { $0.url == url }
+        list.insert(HistoryItem(title: title, url: url, date: Date()), at: 0)
+        history = Array(list.prefix(300))
+    }
+
+    func addLog(_ message: String, source: String = "System") {
+        var list = logs
+        list.insert(LogEntry(date: Date(), message: String(message.prefix(600)), source: source), at: 0)
+        logs = Array(list.prefix(200))
+    }
+
+    func clearHistory() { history = [] }
+    func clearLogs() { logs = [] }
+
+    private func decode<T: Decodable>(_ type: T.Type, key: Key) -> T? {
+        guard let data = ud.data(forKey: key.rawValue) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+    private func encode<T: Encodable>(_ value: T, key: Key) {
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        ud.set(data, forKey: key.rawValue)
+    }
+}

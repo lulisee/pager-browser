@@ -1,0 +1,45 @@
+name: PagerBrowser
+options:
+  bundleIdPrefix: com.pager
+  deploymentTarget:
+    iOS: "15.2"
+
+targets:
+  PagerBrowser:
+    type: application
+    platform: iOS
+    sources:
+      - path: PagerBrowser
+        excludes:
+          - "**/.DS_Store"
+          - "Info.plist"
+    settings:
+      base:
+        PRODUCT_NAME: PagerBrowser
+        PRODUCT_BUNDLE_IDENTIFIER: com.pager.browser
+        INFOPLIST_FILE: PagerBrowser/Info.plist
+        IPHONEOS_DEPLOYMENT_TARGET: 15.2
+        SWIFT_VERSION: 5.0
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""
+        ENABLE_BITCODE: NO
+        CLANG_ENABLE_MODULES: YES
+        SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+      configs:
+        Release:
+          SWIFT_OPTIMIZATION_LEVEL: "-O"
+          SWIFT_COMPILATION_MODE: wholemodule
+
+schemes:
+  PagerBrowser:
+    build:
+      targets:
+        PagerBrowser: all
+    run:
+      config: Debug
+    archive:
+      config: Release

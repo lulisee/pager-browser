@@ -25,7 +25,7 @@ final class AdBlockViewController: UITableViewController {
     @objc private func toggleMaster(_ sw: UISwitch) {
         AppSettings.shared.adBlockEnabled = sw.isOn
         notifyChanged()
-        tableView.reloadData()
+        DispatchQueue.main.async { [weak self] in self?.tableView.reloadData() }
     }
 
     @objc private func toggleGroup(_ sw: UISwitch) {

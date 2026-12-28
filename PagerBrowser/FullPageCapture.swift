@@ -10,7 +10,7 @@ extension ViewController {
         guard wv.bounds.width > 0, wv.bounds.height > 0 else {
             showToast("页面尚未准备好"); return
         }
-        wv.evaluateJavaScript("({h: Math.ceil(document.documentElement.scrollHeight), y: Math.round(window.scrollY||window.pageYOffset||0), ih: Math.round(window.innerHeight)})") { [weak self] result, _ in
+        wv.evaluateJavaScript("({h: Math.ceil(document.documentElement.scrollHeight), y: Math.round(window.scrollY||window.pageYOffset||0), ih: Math.round(window.innerHeight)})") { [weak self] (result, _) in
             guard let self = self,
                   let d = result as? [String: Any],
                   let docH = d["h"] as? Int, docH > 0 else { return }

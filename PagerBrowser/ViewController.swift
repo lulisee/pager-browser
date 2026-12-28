@@ -12,7 +12,7 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
 
     private var tabs: [BrowserTab] = []
     private var currentIndex: Int = 0
-    private var current: BrowserTab? { tabs.indices.contains(currentIndex) ? tabs[currentIndex] : nil }
+    var current: BrowserTab? { tabs.indices.contains(currentIndex) ? tabs[currentIndex] : nil }
 
     private let mainStack = UIStackView()
     private let controlsStack = UIStackView()
@@ -538,6 +538,11 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
     }
 
     private func pushPanel(_ vc: UIViewController, attempt: Int = 0) {
+        // 若已有工具箱/面板导航栈，直接压栈（带返回按钮），避免重复 present 失败
+        if let nav = presentedViewController as? UINavigationController {
+            nav.pushViewController(vc, animated: true)
+            return
+        }
         // 从 actionSheet 动作里点出来时，sheet 尚在收起动画中；立刻 present 会因 "already presenting" 静默失败
         if presentedViewController != nil && attempt < 10 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
@@ -553,7 +558,7 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         present(nav, animated: true)
     }
 
-    private func showToast(_ text: String) {
+    func showToast(_ text: String) {
         view.viewWithTag(991)?.removeFromSuperview()
         let label = UILabel()
         label.tag = 991

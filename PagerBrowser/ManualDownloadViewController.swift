@@ -12,12 +12,12 @@ final class ManualDownloadViewController: UITableViewController, UITextFieldDele
         case ed2k = "电驴下载"
     }
 
-    private weak var tab: BrowserTab?
+    private weak var browserTab: BrowserTab?
     private var kind: Kind = .direct
     private let linkField = UITextField()
 
     init(tab: BrowserTab?) {
-        self.tab = tab
+        self.browserTab = tab
         super.init(style: .insetGrouped)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -106,7 +106,7 @@ final class ManualDownloadViewController: UITableViewController, UITextFieldDele
     }
 
     private func startHTTP(_ url: URL, name: String?) {
-        guard let tab = tab else {
+        guard let tab = browserTab else {
             showMessage("页面已关闭，无法携带 Cookie 下载", from: self); return
         }
         tab.startDownload(url: url, name: name)

@@ -3,6 +3,11 @@ import Foundation
 final class AppSettings {
     static let shared = AppSettings()
 
+    /// 搜索框与工具条的位置
+    enum ToolbarPosition: String {
+        case top, bottom
+    }
+
     private let ud = UserDefaults.standard
     private let lock = NSRecursiveLock()
 
@@ -20,6 +25,8 @@ final class AppSettings {
         case logs = "pager_logs"
         case gmValues = "pager_gm_values"
         case showImages = "pager_show_images"
+        case toolbarPosition = "pager_toolbar_position"
+        case sniffEnabled = "pager_sniff_enabled"
     }
 
     static let uaPresets: [(title: String, value: String)] = [
@@ -30,7 +37,9 @@ final class AppSettings {
         ("Mac Safari 桌面版",
          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.2 Safari/605.1.15"),
         ("Windows Chrome 桌面版",
-         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"),
+        ("微信内置浏览器（iPhone）",
+         "Mozilla/5.0 (iPhone; CPU iPhone OS 15_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.40(0x1800282b) NetType/WIFI Language/zh_CN")
     ]
 
     static let homeURL = URL(string: "https://www.bing.com/")!
@@ -78,6 +87,14 @@ final class AppSettings {
     var showImages: Bool {
         get { ud.object(forKey: Key.showImages.rawValue) == nil ? true : ud.bool(forKey: Key.showImages.rawValue) }
         set { ud.set(newValue, forKey: Key.showImages.rawValue) }
+    }
+    var toolbarPosition: ToolbarPosition {
+        get { ToolbarPosition(rawValue: ud.string(forKey: Key.toolbarPosition.rawValue) ?? "") ?? .top }
+        set { ud.set(newValue.rawValue, forKey: Key.toolbarPosition.rawValue) }
+    }
+    var sniffEnabled: Bool {
+        get { ud.object(forKey: Key.sniffEnabled.rawValue) == nil ? true : ud.bool(forKey: Key.sniffEnabled.rawValue) }
+        set { ud.set(newValue, forKey: Key.sniffEnabled.rawValue) }
     }
 
     var bookmarks: [Bookmark] {

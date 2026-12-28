@@ -178,20 +178,39 @@ final class DownloadManager {
         from.present(vc, animated: true)
     }
 
-    static func isDownloadable(mime: String, ext: String) -> Bool {
+    /// 子框架嗅探：只认明确的附件 / 文档 / 压缩包 / 安装包；图片、音视频等内联资源不当作下载，避免误伤页面内容
+    static func isSubframeDownload(mime: String, ext: String) -> Bool {
         let lower = mime.lowercased()
-        if lower.isEmpty || lower.hasPrefix("text/html") || lower.hasPrefix("application/xhtml") ||
-            lower.hasPrefix("application/javascript") || lower.hasPrefix("text/javascript") ||
-            lower.hasPrefix("text/css") || lower.hasPrefix("application/json") ||
-            lower.hasPrefix("image/svg") || lower == "text/plain" { return false }
-        let allowPrefix = ["application/", "video/", "audio/", "image/", "font/", "model/"]
-        if allowPrefix.contains(where: { lower.hasPrefix($0) }) { return true }
+        if lower.isEmpty { return documentExtensions.contains(ext.lowercased()) }
+        if lower.hasPrefix("text/") || lower.hasPrefix("application/xhtml") ||
+            lower.hasPrefix("application/javascript") || lower.hasPrefix("application/json") ||
+            lower.hasPrefix("application/xml") || lower.hasPrefix("image/") ||
+            lower.hasPrefix("video/") || lower.hasPrefix("audio/") || lower.hasPrefix("font/") {
+            return false
+        }
+        if lower.hasPrefix("application/pdf") || lower == "application/octet-stream" ||
+            lower.hasPrefix("application/zip") || lower.hasPrefix("application/x-zip") ||
+            lower.hasPrefix("application/x-rar") || lower.hasPrefix("application/x-7z") ||
+            lower.hasPrefix("application/x-tar") || lower.hasPrefix("application/gzip") ||
+            lower.hasPrefix("application/java-archive") ||
+            lower.hasPrefix("application/vnd.android.package-archive") ||
+            lower.hasPrefix("application/msword") ||
+            lower.hasPrefix("application/vnd.openxmlformats") ||
+            lower.hasPrefix("application/vnd.ms-") ||
+            lower.hasPrefix("application/vnd.oasis") ||
+            lower.hasPrefix("application/epub") {
+            return true
+        }
         return documentExtensions.contains(ext.lowercased())
     }
 
     private static let documentExtensions: Set<String> = [
-        "pdf","zip","rar","7z","tar","gz","docx","doc","xlsx","xls","pptx","ppt",
-        "mp4","mov","m4v","mkv","mp3","m4a","flac","apk","ipa","dmg","exe","bin","m3u8"
+        "pdf", "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "iso",
+        "docx", "doc", "xlsx", "xls", "pptx", "ppt", "txt", "csv", "rtf",
+        "epub", "mobi", "azw3", "wps", "ofd",
+        "mp4", "mov", "m4v", "mkv", "avi", "webm", "flv", "wmv", "ts",
+        "mp3", "m4a", "flac", "wav", "aac", "ogg", "m3u8",
+        "apk", "ipa", "dmg", "exe", "bin", "msi", "pkg", "deb", "rpm"
     ]
 
     /// 主框架是否应直接当作文件下载（视频/音频/图片仍交给 WebView 内联展示）

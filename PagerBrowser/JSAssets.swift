@@ -338,6 +338,103 @@ enum JSAssets {
     })();
     """#
 
+    /// 文件嗅探：扫描页面里指向常见文件的链接与媒体资源，去重后上报原生
+    static let sniffJS = #"""
+    (function(){
+      if(window.__pagerSniffInstalled){
+        if(typeof window.__pagerSniffReport === 'function'){
+          try{ window.__pagerSniffReport(); }catch(e){}
+        }
+        return;
+      }
+      window.__pagerSniffInstalled = true;
+      var EXTS = ['pdf','zip','rar','7z','tar','gz','bz2','xz','tgz','iso',
+        'doc','docx','xls','xlsx','ppt','pptx','txt','csv','rtf','epub','mobi','azw3','md','wps','ofd',
+        'mp4','mov','m4v','mkv','avi','webm','flv','wmv','ts',
+        'mp3','m4a','flac','wav','aac','ogg','m3u8',
+        'jpg','jpeg','png','gif','webp','bmp','heic','heif','tif','tiff','svg',
+        'apk','ipa','exe','dmg','msi','pkg','deb','rpm','bin'];
+      function post(obj){
+        try{
+          if(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pagerBridge){
+            window.webkit.messageHandlers.pagerBridge.postMessage(obj);
+          }
+        }catch(e){}
+      }
+      function extOf(url){
+        try{
+          var u = new URL(url, location.href);
+          if(u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+          var m = u.pathname.match(/\.([a-zA-Z0-9]{1,5})$/);
+          if(!m) return '';
+          var e = m[1].toLowerCase();
+          return EXTS.indexOf(e) >= 0 ? e : '';
+        }catch(err){ return ''; }
+      }
+      function fileName(url, text){
+        try{
+          var u = new URL(url, location.href);
+          var last = u.pathname.split('/').pop() || '';
+          last = decodeURIComponent(last);
+          if(last) return last;
+        }catch(e){}
+        var t = String(text || '').replace(/\s+/g, ' ').trim();
+        return t ? t.slice(0, 80) : 'file';
+      }
+      var lastAt = 0, pending = null, timer = null;
+      function report(){
+        var now = Date.now();
+        if(now - lastAt < 1500){
+          if(!pending){
+            pending = setTimeout(function(){ pending = null; report(); }, 1600);
+          }
+          return;
+        }
+        lastAt = now;
+        var out = [], seen = {};
+        function add(raw, text){
+          if(!raw) return;
+          var abs;
+          try{ abs = new URL(raw, location.href).href; }catch(e){ return; }
+          if(abs.length > 2000) return;
+          if(abs === location.href || seen[abs]) return;
+          var e = extOf(abs);
+          if(!e) return;
+          seen[abs] = 1;
+          out.push({url: abs, name: fileName(abs, text), ext: e});
+        }
+        try{
+          var links = document.querySelectorAll('a[href]');
+          for(var i=0;i<links.length && out.length<100;i++){
+            var a = links[i];
+            var href = a.getAttribute('href') || '';
+            if(!href || href.charAt(0) === '#' || /^(javascript|mailto|tel):/i.test(href)) continue;
+            add(a.href, a.innerText || a.getAttribute('title') || '');
+          }
+          var media = document.querySelectorAll('video[src],audio[src],source[src],object[data],embed[src]');
+          for(var j=0;j<media.length && out.length<120;j++){
+            var m = media[j];
+            var src = m.getAttribute('src') || m.getAttribute('data') || '';
+            if(src) add(src, '');
+          }
+        }catch(err){}
+        if(out.length) post({action:'sniffed', items: out});
+      }
+      function schedule(){
+        if(timer) return;
+        timer = setTimeout(function(){ timer = null; report(); }, 1500);
+      }
+      window.__pagerSniffReport = report;
+      setTimeout(report, 500);
+      window.addEventListener('load', function(){ setTimeout(report, 500); });
+      try{
+        var mo = new MutationObserver(schedule);
+        var root = document.body || document.documentElement;
+        if(root) mo.observe(root, {childList:true, subtree:true});
+      }catch(err){}
+    })();
+    """#
+
     /// 读取 Bing 分页链接；手机版页面没有静态分页，按 first 参数推导（请求需带 X-Requested-With），并在结果底部注入上一页/下一页
     static let bingPaginationJS = #"""
     (function(){

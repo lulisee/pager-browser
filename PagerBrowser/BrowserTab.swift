@@ -187,6 +187,10 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
                                       injectionTime: .atDocumentStart, forMainFrameOnly: true))
         cc.addUserScript(WKUserScript(source: JSAssets.downloadHookJS,
                                       injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        if s.sniffEnabled {
+            cc.addUserScript(WKUserScript(source: JSAssets.sniffJS,
+                                          injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        }
 
         if s.csdnBlock && Self.host(host, matches: "csdn.net") {
             cc.addUserScript(WKUserScript(source: JSAssets.csdnBlockJS,
@@ -406,6 +410,26 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
             if let u = httpURL(dict["url"] as? String) {
                 startDownload(url: u, name: dict["name"] as? String)
             }
+        case "sniffed":
+            if let raw = dict["items"] as? [[String: Any]] {
+                var items: [(url: String, name: String, ext: String)] = []
+                var seen = Set<String>()
+                for d in raw {
+                    guard let u = httpURL(d["url"] as? String) else { continue }
+                    let abs = u.absoluteString
+                    if seen.contains(abs) { continue }
+                    seen.insert(abs)
+                    var name = (d["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if name.isEmpty { name = u.lastPathComponent }
+                    if name.isEmpty { name = "file" }
+                    var ext = ((d["ext"] as? String) ?? "").lowercased()
+                    if ext.isEmpty { ext = u.pathExtension.lowercased() }
+                    items.append((abs, String(name.prefix(120)), String(ext.prefix(8))))
+                }
+                if !items.isEmpty {
+                    SniffManager.shared.add(items: items, pageURL: url.absoluteString, pageTitle: title)
+                }
+            }
         default: break
         }
     }
@@ -485,10 +509,15 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         let referer = self.url.absoluteString
         let ua = currentUA()
         cookieHeader(for: url) { header in
-            // 失败日志已在 DownloadManager 内记录，这里不再重复写
+            // 失败日志已在 DownloadManager 内记录，这里再发通知让界面提示用户
             DownloadManager.shared.download(url: url, suggestedName: name,
                                             mime: "", cookieHeader: header,
-                                            userAgent: ua, referer: referer, completion: nil)
+                                            userAgent: ua, referer: referer,
+                                            completion: { result in
+                if case .failure(let err) = result {
+                    NotificationCenter.default.post(name: .pagerDownloadFailed, object: err.message)
+                }
+            })
         }
     }
 
@@ -561,8 +590,8 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
             decisionHandler(.allow)
             return
         }
-        // 子框架：按 MIME / 扩展名嗅探
-        if attachment || DownloadManager.isDownloadable(mime: mime, ext: ext) {
+        // 子框架：只嗅探明确的附件/文档/压缩包/安装包，避免把 iframe 里的页面、图片、音视频误判为下载
+        if attachment || DownloadManager.isSubframeDownload(mime: mime, ext: ext) {
             decisionHandler(.cancel)
             if let u = resp.url {
                 startDownload(url: u)
@@ -601,6 +630,10 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
         if AppSettings.shared.bingPagination && isBing {
             webView.evaluateJavaScript(JSAssets.bingPaginationJS, completionHandler: nil)
+        }
+        if AppSettings.shared.sniffEnabled {
+            // 重复执行是幂等的：已安装则直接重新扫描上报一次，补抓异步渲染出来的文件链接
+            webView.evaluateJavaScript(JSAssets.sniffJS, completionHandler: nil)
         }
         AppSettings.shared.addHistory(title: title, url: url.absoluteString)
         delegate?.tabDidUpdate(self)

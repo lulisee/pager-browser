@@ -28,4 +28,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
 extension Notification.Name {
     static let pagerOpenExternalURL = Notification.Name("pagerOpenExternalURL")
+    static let pagerSniffUpdated = Notification.Name("pagerSniffUpdated")
+    static let pagerChromeChanged = Notification.Name("pagerChromeChanged")
+    static let pagerDownloadFailed = Notification.Name("pagerDownloadFailed")
 }

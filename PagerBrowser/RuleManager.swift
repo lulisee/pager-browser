@@ -29,6 +29,56 @@ final class RuleManager {
     var all: [String: [String]] { rules }
     var totalCount: Int { rules.values.reduce(0) { $0 + $1.count } }
 
+    struct RuleEntry: Equatable {
+        let host: String
+        let selector: String
+    }
+
+    struct RuleGroup: Equatable {
+        let domain: String
+        let entries: [RuleEntry]
+    }
+
+    /// 把 www.example.com / m.example.com 等子域名归到同一个根域名下
+    static func rootDomain(of host: String) -> String {
+        let h = host.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+        if h.isEmpty { return h }
+        let parts = h.split(separator: ".").map(String.init)
+        // IP 地址原样返回
+        if parts.allSatisfy({ Int($0) != nil }) { return h }
+        if parts.count <= 2 { return h }
+        let secondLevel = ["com", "net", "org", "gov", "edu", "ac", "co", "mil"]
+        let n = parts.count
+        if secondLevel.contains(parts[n - 2]) && parts[n - 1].count == 2 {
+            // 如 example.com.cn / example.co.uk
+            return parts.suffix(3).joined(separator: ".")
+        }
+        return parts.suffix(2).joined(separator: ".")
+    }
+
+    /// 按归类后的域名分组，全局规则排在最前，组内保持来源域名与选择器顺序
+    func grouped() -> [RuleGroup] {
+        var map: [String: [RuleEntry]] = [:]
+        for (host, selectors) in rules {
+            let key = host == Self.globalKey ? Self.globalKey : Self.rootDomain(of: host)
+            var list = map[key] ?? []
+            for sel in selectors { list.append(RuleEntry(host: host, selector: sel)) }
+            map[key] = list
+        }
+        let keys = map.keys.sorted { a, b in
+            if a == Self.globalKey { return true }
+            if b == Self.globalKey { return false }
+            return a.localizedCaseInsensitiveCompare(b) == .orderedAscending
+        }
+        return keys.map { key in
+            let entries = (map[key] ?? []).sorted { a, b in
+                if a.host != b.host { return a.host < b.host }
+                return a.selector < b.selector
+            }
+            return RuleGroup(domain: key, entries: entries)
+        }
+    }
+
     private func normalizeHost(_ host: String) -> String {
         let h = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return h.isEmpty ? Self.globalKey : h

@@ -18,7 +18,7 @@ private func shareText(_ text: String, from vc: UIViewController) {
     vc.present(ac, animated: true)
 }
 
-private func showMessage(_ msg: String, from vc: UIViewController) {
+func showMessage(_ msg: String, from vc: UIViewController) {
     let ac = UIAlertController(title: nil, message: msg, preferredStyle: .alert)
     ac.addAction(UIAlertAction(title: "好", style: .default))
     vc.present(ac, animated: true)
@@ -40,9 +40,9 @@ func presentAfterDismiss(from vc: UIViewController, attempt: Int = 0, _ block: @
 
 final class UAViewController: UITableViewController {
 
-    private enum Row { case toggleUA, customUA, desktop, bingPage, bingCSS, csdn, block, privateMode, clearHistory, clearLogs }
-    private let rows: [Row] = [.toggleUA, .customUA, .desktop, .bingPage, .bingCSS,
-                               .csdn, .block, .privateMode, .clearHistory, .clearLogs]
+    private enum Row { case toolbarPosition, toggleUA, customUA, desktop, bingPage, bingCSS, csdn, block, sniff, privateMode, clearHistory, clearLogs }
+    private let rows: [Row] = [.toolbarPosition, .toggleUA, .customUA, .desktop, .bingPage, .bingCSS,
+                               .csdn, .block, .sniff, .privateMode, .clearHistory, .clearLogs]
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -59,12 +59,23 @@ final class UAViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let s = AppSettings.shared
         let row = rows[indexPath.row]
-        let cell = UITableViewCell(style: row == .customUA ? .subtitle : .default, reuseIdentifier: "ua")
+        let cell = UITableViewCell(style: (row == .customUA || row == .toolbarPosition) ? .subtitle : .default, reuseIdentifier: "ua")
         cell.selectionStyle = .none
+        // 单元格会复用：先清掉上一行留下的 accessoryView / accessoryType，否则首行可能残留开关
+        cell.accessoryView = nil
+        cell.accessoryType = .none
+        cell.textLabel?.textColor = .label
         func sw(_ value: Bool, _ action: Selector) -> UISwitch {
             let x = UISwitch(); x.isOn = value; x.addTarget(self, action: action, for: .valueChanged); return x
         }
         switch row {
+        case .toolbarPosition:
+            cell.textLabel?.text = "搜索框和工具条位置"
+            cell.detailTextLabel?.text = s.toolbarPosition == .bottom ? "底部（点击切换）" : "顶部（点击切换）"
+            cell.detailTextLabel?.font = .systemFont(ofSize: 12)
+            cell.detailTextLabel?.textColor = .secondaryLabel
+            cell.selectionStyle = .default
+            cell.accessoryType = .disclosureIndicator
         case .toggleUA:
             cell.textLabel?.text = "使用自定义 User-Agent"
             cell.accessoryView = sw(s.useCustomUA, #selector(toggleUseCustomUA))
@@ -89,6 +100,9 @@ final class UAViewController: UITableViewController {
         case .block:
             cell.textLabel?.text = "启用点选屏蔽规则"
             cell.accessoryView = sw(s.elementBlock, #selector(toggleBlock))
+        case .sniff:
+            cell.textLabel?.text = "自动嗅探页面文件（文件嗅探）"
+            cell.accessoryView = sw(s.sniffEnabled, #selector(toggleSniff))
         case .privateMode:
             cell.textLabel?.text = "隐私模式（新标签页生效）"
             cell.accessoryView = sw(s.privateMode, #selector(togglePrivate))
@@ -104,7 +118,20 @@ final class UAViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         let s = AppSettings.shared
+        tableView.deselectRow(at: indexPath, animated: true)
         switch rows[indexPath.row] {
+        case .toolbarPosition:
+            let ac = UIAlertController(title: "搜索框和工具条位置", message: nil, preferredStyle: .actionSheet)
+            ac.addAction(UIAlertAction(title: "顶部", style: .default) { [weak self] _ in
+                self?.setToolbarPosition(.top)
+            })
+            ac.addAction(UIAlertAction(title: "底部", style: .default) { [weak self] _ in
+                self?.setToolbarPosition(.bottom)
+            })
+            ac.addAction(UIAlertAction(title: "取消", style: .cancel))
+            ac.popoverPresentationController?.sourceView = view
+            ac.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: 120, width: 1, height: 1)
+            present(ac, animated: true)
         case .customUA:
             let ac = UIAlertController(title: "选择 UA 预设", message: nil, preferredStyle: .actionSheet)
             for preset in AppSettings.uaPresets {
@@ -147,14 +174,26 @@ final class UAViewController: UITableViewController {
     @objc private func toggleBingCSS(_ sw: UISwitch) { AppSettings.shared.bingMobileCSS = sw.isOn; changed() }
     @objc private func toggleCSDN(_ sw: UISwitch) { AppSettings.shared.csdnBlock = sw.isOn; changed() }
     @objc private func toggleBlock(_ sw: UISwitch) { AppSettings.shared.elementBlock = sw.isOn; changed() }
+    @objc private func toggleSniff(_ sw: UISwitch) { AppSettings.shared.sniffEnabled = sw.isOn; changed() }
     @objc private func togglePrivate(_ sw: UISwitch) { AppSettings.shared.privateMode = sw.isOn }
+
+    private func setToolbarPosition(_ pos: AppSettings.ToolbarPosition) {
+        AppSettings.shared.toolbarPosition = pos
+        // 仅界面布局变化，不需要重载网页
+        NotificationCenter.default.post(name: .pagerChromeChanged, object: nil)
+        tableView.reloadData()
+    }
 }
 
 // MARK: - 屏蔽规则
 
 final class RuleListViewController: UITableViewController {
 
-    private var hosts: [String] { Array(RuleManager.shared.all.keys).sorted() }
+    private var groups: [RuleManager.RuleGroup] { RuleManager.shared.grouped() }
+    private let emptyLabel = UILabel()
+
+    override init(style: UITableView.Style) { super.init(style: style) }
+    required init?(coder: NSCoder) { fatalError() }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -163,8 +202,24 @@ final class RuleListViewController: UITableViewController {
                                                            target: self, action: #selector(close))
         navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .action,
                                                             target: self, action: #selector(exportRules))
+        emptyLabel.numberOfLines = 0
+        emptyLabel.textAlignment = .center
+        emptyLabel.textColor = .secondaryLabel
+        emptyLabel.font = .systemFont(ofSize: 14)
+        emptyLabel.text = "还没有屏蔽规则\n\n在网页里点击工具条的 ⊘ 进入点选模式，\n再点要屏蔽的广告或模块即可添加规则。"
     }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        reloadList()
+    }
+
     @objc private func close() { dismiss(animated: true) }
+
+    private func reloadList() {
+        tableView.backgroundView = groups.isEmpty ? emptyLabel : nil
+        tableView.reloadData()
+    }
 
     @objc private func exportRules() {
         let ac = UIAlertController(title: "规则管理", message: nil, preferredStyle: .actionSheet)
@@ -182,7 +237,7 @@ final class RuleListViewController: UITableViewController {
                     guard let self = self else { return }
                     let ok = RuleManager.shared.importJSON(a.textFields?.first?.text ?? "")
                     if ok { NotificationCenter.default.post(name: .pagerRulesChanged, object: nil) }
-                    self.tableView.reloadData()
+                    self.reloadList()
                     presentAfterDismiss(from: self) {
                         showMessage(ok ? "导入成功" : "JSON 格式无效", from: self)
                     }
@@ -196,46 +251,64 @@ final class RuleListViewController: UITableViewController {
         present(ac, animated: true)
     }
 
+    override func numberOfSections(in tableView: UITableView) -> Int { groups.count }
+
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        let host = hosts[section]
-        return RuleManager.shared.all[host]?.count ?? 0
+        groups[section].entries.count
     }
-    override func numberOfSections(in tableView: UITableView) -> Int { hosts.count }
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        hosts[section] == RuleManager.globalKey ? "全局规则" : hosts[section]
+        let g = groups[section]
+        let name = g.domain == RuleManager.globalKey ? "全局规则" : g.domain
+        let hostCount = Set(g.entries.map { $0.host }).count
+        return hostCount > 1 ? "\(name)（\(g.entries.count) 条 · \(hostCount) 个子域）" : "\(name)（\(g.entries.count) 条）"
     }
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .default, reuseIdentifier: "rule")
-        let host = hosts[indexPath.section]
-        cell.textLabel?.text = RuleManager.shared.all[host]?[indexPath.row]
+        let g = groups[indexPath.section]
+        guard indexPath.row < g.entries.count else { return UITableViewCell() }
+        let entry = g.entries[indexPath.row]
+        let showHost = entry.host != RuleManager.globalKey && entry.host != g.domain
+        let cell = UITableViewCell(style: showHost ? .subtitle : .default, reuseIdentifier: nil)
+        cell.textLabel?.text = entry.selector
         cell.textLabel?.font = .systemFont(ofSize: 13)
         cell.textLabel?.numberOfLines = 2
+        cell.selectionStyle = .none
+        if showHost {
+            cell.detailTextLabel?.text = "来自 \(entry.host)"
+            cell.detailTextLabel?.font = .systemFont(ofSize: 11)
+            cell.detailTextLabel?.textColor = .secondaryLabel
+        }
         return cell
+    }
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        if section == groups.count - 1 {
+            return "同一根域名下的规则已归类显示；左滑可删除单条规则。"
+        }
+        return nil
+    }
+    override func tableView(_ tableView: UITableView,
+                            trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        let g = groups[indexPath.section]
+        guard indexPath.row < g.entries.count else { return nil }
+        let entry = g.entries[indexPath.row]
+        let del = UIContextualAction(style: .destructive, title: "删除") { [weak self] _, _, done in
+            RuleManager.shared.remove(host: entry.host, selector: entry.selector)
+            NotificationCenter.default.post(name: .pagerRulesChanged, object: nil)
+            done(true)
+            DispatchQueue.main.async { self?.reloadList() }
+        }
+        return UISwipeActionsConfiguration(actions: [del])
     }
     override func tableView(_ tableView: UITableView,
                             commit editingStyle: UITableViewCell.EditingStyle,
                             forRowAt indexPath: IndexPath) {
         if editingStyle == .delete {
-            let host = hosts[indexPath.section]
-            if let sel = RuleManager.shared.all[host]?[indexPath.row] {
-                RuleManager.shared.remove(host: host, selector: sel)
-                // 该域名下最后一条被删时整个 section 会消失，直接整体刷新更安全
-                tableView.reloadData()
-                NotificationCenter.default.post(name: .pagerRulesChanged, object: nil)
-            }
+            let g = groups[indexPath.section]
+            guard indexPath.row < g.entries.count else { return }
+            let entry = g.entries[indexPath.row]
+            RuleManager.shared.remove(host: entry.host, selector: entry.selector)
+            NotificationCenter.default.post(name: .pagerRulesChanged, object: nil)
+            reloadList()
         }
-    }
-    override func tableView(_ tableView: UITableView,
-                            viewForHeaderInSection section: Int) -> UIView? {
-        let host = hosts[section]
-        let v = UIView()
-        let lbl = UILabel(frame: CGRect(x: 16, y: 0, width: 300, height: 28))
-        lbl.text = host == RuleManager.globalKey ? "全局规则" : host
-        lbl.font = .systemFont(ofSize: 13, weight: .semibold)
-        lbl.textColor = .secondaryLabel
-        lbl.autoresizingMask = [.flexibleWidth]
-        v.addSubview(lbl)
-        return v
     }
 }
 
@@ -405,40 +478,99 @@ final class TokenResultViewController: UITableViewController {
 
 final class DownloadListViewController: UITableViewController {
 
-    private var records: [DownloadRecord] { DownloadManager.shared.all }
+    private struct Section {
+        let category: FileCategory
+        let records: [DownloadRecord]
+    }
+
+    private var sections: [Section] = []
+    private let emptyLabel = UILabel()
+
+    override init(style: UITableView.Style) { super.init(style: style) }
+    required init?(coder: NSCoder) { fatalError() }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "嗅探到的文件"
+        title = "下载管理"
         navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done,
                                                            target: self, action: #selector(close))
+        emptyLabel.numberOfLines = 0
+        emptyLabel.textAlignment = .center
+        emptyLabel.textColor = .secondaryLabel
+        emptyLabel.font = .systemFont(ofSize: 14)
+        emptyLabel.text = "还没有下载记录\n\n在网页里点击下载链接，或在「文件嗅探」里点下载，\n文件会按类型保存在这里。"
         NotificationCenter.default.addObserver(self, selector: #selector(reloadList),
                                                name: .pagerDownloadFinished, object: nil)
+        reloadList()
     }
-    @objc private func close() { dismiss(animated: true) }
-    @objc private func reloadList() { tableView.reloadData() }
 
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { records.count }
+    @objc private func close() { dismiss(animated: true) }
+
+    @objc private func reloadList() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let all = DownloadManager.shared.all
+            self.sections = FileCategory.allCases.compactMap { cat in
+                let list = all.filter { FileCategory.of(name: $0.filename, mime: $0.mime) == cat }
+                return list.isEmpty ? nil : Section(category: cat, records: list)
+            }
+            self.tableView.backgroundView = all.isEmpty ? self.emptyLabel : nil
+            self.tableView.reloadData()
+        }
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int { sections.count }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        sections[section].records.count
+    }
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        let s = sections[section]
+        return "\(s.category.title)（\(s.records.count)）"
+    }
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        if section == sections.count - 1 {
+            return "点击文件可分享或另存为；左滑可删除。"
+        }
+        return nil
+    }
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let r = records[indexPath.row]
-        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: "dl")
+        let s = sections[indexPath.section]
+        guard indexPath.row < s.records.count else { return UITableViewCell() }
+        let r = s.records[indexPath.row]
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
         cell.textLabel?.text = r.filename
         cell.textLabel?.font = .systemFont(ofSize: 14)
-        cell.detailTextLabel?.text = "\(r.mime) · \(r.size / 1024) KB · \(r.url.prefix(70))"
+        cell.textLabel?.numberOfLines = 1
+        let size = ByteCountFormatter.string(fromByteCount: r.size, countStyle: .file)
+        let date = DateFormatter.localizedString(from: r.date, dateStyle: .short, timeStyle: .short)
+        cell.detailTextLabel?.text = "\(size) · \(date)\n\(r.url)"
         cell.detailTextLabel?.numberOfLines = 2
         cell.detailTextLabel?.font = .systemFont(ofSize: 11)
+        cell.detailTextLabel?.textColor = .secondaryLabel
         return cell
     }
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        DownloadManager.share(fileURL: URL(fileURLWithPath: records[indexPath.row].localPath), from: self)
+        tableView.deselectRow(at: indexPath, animated: true)
+        let s = sections[indexPath.section]
+        guard indexPath.row < s.records.count else { return }
+        let rec = s.records[indexPath.row]
+        guard FileManager.default.fileExists(atPath: rec.localPath) else {
+            showMessage("文件已不存在，可能已被清理", from: self)
+            return
+        }
+        DownloadManager.share(fileURL: URL(fileURLWithPath: rec.localPath), from: self)
     }
     override func tableView(_ tableView: UITableView,
-                            commit editingStyle: UITableViewCell.EditingStyle,
-                            forRowAt indexPath: IndexPath) {
-        if editingStyle == .delete {
-            DownloadManager.shared.delete(records[indexPath.row])
-            tableView.deleteRows(at: [indexPath], with: .automatic)
+                            trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        let s = sections[indexPath.section]
+        guard indexPath.row < s.records.count else { return nil }
+        let rec = s.records[indexPath.row]
+        let del = UIContextualAction(style: .destructive, title: "删除") { [weak self] _, _, done in
+            DownloadManager.shared.delete(rec)
+            self?.reloadList()
+            done(true)
         }
+        return UISwipeActionsConfiguration(actions: [del])
     }
 }
 

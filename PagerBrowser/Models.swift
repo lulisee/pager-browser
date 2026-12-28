@@ -48,6 +48,63 @@ struct UserScript: Codable, Equatable {
     var updatedAt: Date
 }
 
+/// 下载与嗅探共用的文件分类
+enum FileCategory: String, CaseIterable {
+    case document, archive, media, image, installer, other
+
+    var title: String {
+        switch self {
+        case .document: return "文档"
+        case .archive: return "压缩包"
+        case .media: return "音视频"
+        case .image: return "图片"
+        case .installer: return "安装包 / 程序"
+        case .other: return "其他文件"
+        }
+    }
+
+    private static let documentExts: Set<String> = [
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv",
+        "rtf", "epub", "mobi", "azw3", "md", "wps", "ofd"
+    ]
+    private static let archiveExts: Set<String> = [
+        "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "iso"
+    ]
+    private static let mediaExts: Set<String> = [
+        "mp4", "mov", "m4v", "mkv", "avi", "webm", "flv", "wmv", "ts",
+        "mp3", "m4a", "flac", "wav", "aac", "ogg", "m3u8"
+    ]
+    private static let imageExts: Set<String> = [
+        "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "tif", "tiff", "svg"
+    ]
+    private static let installerExts: Set<String> = [
+        "apk", "ipa", "exe", "dmg", "msi", "pkg", "deb", "rpm", "bin"
+    ]
+
+    /// 优先按扩展名判断，其次按 MIME 兜底
+    static func of(name: String, mime: String = "") -> FileCategory {
+        let ext = (name as NSString).pathExtension.lowercased()
+        if documentExts.contains(ext) { return .document }
+        if archiveExts.contains(ext) { return .archive }
+        if mediaExts.contains(ext) { return .media }
+        if imageExts.contains(ext) { return .image }
+        if installerExts.contains(ext) { return .installer }
+        let lower = mime.lowercased()
+        if !lower.isEmpty {
+            if lower.hasPrefix("image/") { return .image }
+            if lower.hasPrefix("video/") || lower.hasPrefix("audio/") { return .media }
+            if lower.hasPrefix("text/") || lower.contains("pdf") || lower.contains("msword") ||
+                lower.contains("officedocument") || lower.contains("ms-excel") ||
+                lower.contains("ms-powerpoint") || lower.contains("epub") { return .document }
+            if lower.contains("zip") || lower.contains("rar") || lower.contains("7z") ||
+                lower.contains("tar") || lower.contains("gzip") { return .archive }
+            if lower.contains("android.package") || lower.contains("x-msdownload") ||
+                lower.contains("x-apple-diskimage") || lower.contains("x-msi") { return .installer }
+        }
+        return .other
+    }
+}
+
 enum ScriptParse {
     static func metadata(from code: String) -> (name: String, version: String, description: String,
                                                  matches: [String], excludes: [String],

@@ -44,7 +44,7 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var injectionRetriedURL: String?   // 注入自检重试记录，防止死循环
     private var scopedFileURL: URL?     // loadFileURL 期间保持安全作用域访问
 
-    private func makeWebView() -> WKWebView {
+    private static func makeWebView() -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = AppSettings.shared.privateMode ? .nonPersistent() : .default()
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
@@ -61,7 +61,7 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     init(delegate: BrowserTabDelegate?, initialURL: URL? = nil) {
         self.delegate = delegate
-        let wv = makeWebView()
+        let wv = Self.makeWebView()
         self.webView = wv
         let start = initialURL ?? AppSettings.homeURL
         self.url = start
@@ -94,7 +94,7 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.stopLoading()
         webView.removeFromSuperview()
 
-        let wv = makeWebView()
+        let wv = Self.makeWebView()
         webView = wv
         didAddRuleList = false
         attach(webView: wv)

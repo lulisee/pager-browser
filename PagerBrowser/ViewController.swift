@@ -39,7 +39,9 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         view.backgroundColor = .systemBackground
         navigationController?.setNavigationBarHidden(true, animated: false)
         buildUI()
-        addNewTab()
+        // 先让根视图完成布局并显示工具条，再于下一轮 runloop 创建标签/加载网页：
+        // 即使 WKWebView 或网页加载出现异常，界面也不会整屏白屏
+        DispatchQueue.main.async { [weak self] in self?.addNewTab() }
         NotificationCenter.default.addObserver(self, selector: #selector(handleExternalURL(_:)),
                                                name: .pagerOpenExternalURL, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(handleDownloadFinished(_:)),
@@ -60,6 +62,8 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
                                                name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(handleAdBlockChanged),
                                                name: .pagerAdBlockChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(handleAdBlockRulesReady),
+                                               name: .pagerAdBlockRulesReady, object: nil)
         setupNavigationGestures()
     }
 
@@ -753,6 +757,10 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         // 内容拦截规则需在新 WKWebView 配置中生效
         tabs.forEach { $0.rebuildWebView() }
         updateUI()
+    }
+
+    @objc private func handleAdBlockRulesReady() {
+        tabs.forEach { $0.applyAdBlockRulesIfNeeded() }
     }
 
     private func applyGlobalSettings() {

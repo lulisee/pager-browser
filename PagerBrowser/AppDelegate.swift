@@ -7,6 +7,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         URLCache.shared.memoryCapacity = 64 * 1024 * 1024
         URLCache.shared.diskCapacity = 256 * 1024 * 1024
+        // 异步预热广告拦截规则，绝不阻塞启动主线程
+        AdBlockManager.shared.ensureRuleList()
         return true
     }
 
@@ -32,4 +34,5 @@ extension Notification.Name {
     static let pagerChromeChanged = Notification.Name("pagerChromeChanged")
     static let pagerDownloadFailed = Notification.Name("pagerDownloadFailed")
     static let pagerAdBlockChanged = Notification.Name("pagerAdBlockChanged")
+    static let pagerAdBlockRulesReady = Notification.Name("pagerAdBlockRulesReady")
 }

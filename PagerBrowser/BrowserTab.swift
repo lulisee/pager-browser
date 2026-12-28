@@ -198,6 +198,14 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.reload()
     }
 
+    /// 广告规则异步编译完成后补挂到当前 WKWebView，不重载页面也不清空已注入脚本
+    func applyAdBlockRulesIfNeeded() {
+        guard AppSettings.shared.adBlockEnabled, !didAddRuleList,
+              let list = AdBlockManager.shared.cachedRuleList() else { return }
+        webView.configuration.userContentController.add(list)
+        didAddRuleList = true
+    }
+
     // MARK: - 脚本注入
 
     private static func host(_ host: String, matches domain: String) -> Bool {
@@ -227,9 +235,12 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         if s.adBlockEnabled {
             cc.addUserScript(WKUserScript(source: JSAssets.adBlockCSS,
                                           injectionTime: .atDocumentEnd, forMainFrameOnly: true))
-            if !didAddRuleList, let ruleList = AdBlockManager.shared.currentRuleList() {
+            if let ruleList = AdBlockManager.shared.cachedRuleList() {
                 cc.add(ruleList)
                 didAddRuleList = true
+            } else {
+                didAddRuleList = false
+                AdBlockManager.shared.ensureRuleList()
             }
         }
         if s.zhihuBlock && Self.host(host, matches: "zhihu.com") {

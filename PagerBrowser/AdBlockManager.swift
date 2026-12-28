@@ -52,6 +52,7 @@ final class AdBlockManager {
 
     private var cached: WKContentRuleList?
     private var cachedSignature = ""
+    private var compilingSignature: String?
     private let lock = NSLock()
 
     var enabledDomainCount: Int {
@@ -94,32 +95,44 @@ final class AdBlockManager {
         return text
     }
 
-    /// 编译（或取缓存）内容拦截规则；切换开关后下次加载立即生效
-    func currentRuleList() -> WKContentRuleList? {
+    /// 非阻塞读取已编译好的规则；未就绪返回 nil（绝不在启动主线程等待 WebKit 异步回调）
+    func cachedRuleList() -> WKContentRuleList? {
         let sig = signature
+        lock.lock(); defer { lock.unlock() }
+        return cachedSignature == sig ? cached : nil
+    }
+
+    /// 异步编译内容拦截规则，完成后发 .pagerAdBlockRulesReady，由各标签按需补挂；
+    /// 任何失败都只影响广告拦截，不会阻塞或中断网页加载
+    func ensureRuleList() {
+        let sig = signature
+        let json = ruleJSON
         lock.lock()
-        if let c = cached, cachedSignature == sig { lock.unlock(); return c }
+        if cachedSignature == sig && cached != nil { lock.unlock(); return }
+        if compilingSignature == sig { lock.unlock(); return }
+        compilingSignature = sig
         lock.unlock()
 
-        var result: WKContentRuleList?
-        let sem = DispatchSemaphore(value: 0)
         WKContentRuleListStore.default().compileContentRuleList(
             forIdentifier: "pager-adblock-rules",
-            encodedContentRuleList: ruleJSON
-        ) { list, error in
+            encodedContentRuleList: json
+        ) { [weak self] list, error in
+            guard let self = self else { return }
             if let error = error {
                 AppSettings.shared.addLog("广告规则编译失败：\(error.localizedDescription)", source: "AdBlock")
             }
-            result = list
-            sem.signal()
+            self.lock.lock()
+            self.compilingSignature = nil
+            if let list = list {
+                self.cached = list
+                self.cachedSignature = sig
+            }
+            self.lock.unlock()
+            if list != nil {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: .pagerAdBlockRulesReady, object: nil)
+                }
+            }
         }
-        _ = sem.wait(timeout: .now() + 5)
-        if let r = result {
-            lock.lock()
-            cached = r
-            cachedSignature = sig
-            lock.unlock()
-        }
-        return result
     }
 }

@@ -32,6 +32,8 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
     var nextPageURL: URL?
     var prevPageURL: URL?
     var pickerActive: Bool = false
+    private var nextPageNeedsXHR = false   // 手机版 Bing 翻页需带 X-Requested-With
+    private var prevPageNeedsXHR = false
 
     private let receiver = BridgeReceiver()
     private var injectedHost: String?   // 最近一次注入脚本所针对的 host，避免重复重建
@@ -87,7 +89,7 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     // MARK: - 导航
 
-    func load(_ target: URL) {
+    func load(_ target: URL, xhrHeader: Bool = false) {
         let allowed = ["http", "https", "file", "about", "data", "blob"]
         let scheme = target.scheme?.lowercased() ?? ""
         let u: URL
@@ -99,6 +101,8 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         url = u
         nextPageURL = nil
         prevPageURL = nil
+        nextPageNeedsXHR = false
+        prevPageNeedsXHR = false
         pickerActive = false
         reloadInjectedScripts(for: u)
         if u.isFileURL {
@@ -109,9 +113,25 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         } else {
             scopedFileURL?.stopAccessingSecurityScopedResource()
             scopedFileURL = nil
-            webView.load(URLRequest(url: u))
+            var req = URLRequest(url: u)
+            if xhrHeader {
+                req.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+            }
+            webView.load(req)
         }
         delegate?.tabDidUpdate(self)
+    }
+
+    func loadNextPage() {
+        guard let u = nextPageURL else { return }
+        let xhr = nextPageNeedsXHR
+        load(u, xhrHeader: xhr)
+    }
+
+    func loadPrevPage() {
+        guard let u = prevPageURL else { return }
+        let xhr = prevPageNeedsXHR
+        load(u, xhrHeader: xhr)
     }
 
     func search(_ query: String) {
@@ -339,6 +359,9 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         case "pagination":
             nextPageURL = httpURL(dict["next"] as? String)
             prevPageURL = httpURL(dict["prev"] as? String)
+            let needXHR = (dict["xhr"] as? Bool) ?? false
+            nextPageNeedsXHR = needXHR
+            prevPageNeedsXHR = needXHR
             delegate?.tabDidUpdate(self)
         case "gmSet":
             if let k = dict["key"] as? String, let v = dict["value"] as? String, v.utf8.count < 256 * 1024 {
@@ -548,6 +571,8 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         estimatedProgress = 0.05
         nextPageURL = nil
         prevPageURL = nil
+        nextPageNeedsXHR = false
+        prevPageNeedsXHR = false
         pickerActive = false   // 新文档里不会有点选层，重置状态避免按钮与实际相反
         delegate?.tabDidUpdate(self)
     }

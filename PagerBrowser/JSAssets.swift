@@ -338,7 +338,7 @@ enum JSAssets {
     })();
     """#
 
-    /// 读取 Bing 桌面版「下一页 / 上一页」链接
+    /// 读取 Bing 分页链接；手机版页面没有静态分页，按 first 参数推导（请求需带 X-Requested-With）
     static let bingPaginationJS = #"""
     (function(){
       function pick(sels){
@@ -350,8 +350,32 @@ enum JSAssets {
       }
       var next = pick(['a.sb_pagN','a[title="下一页"]','a[aria-label="下一页"]','a[aria-label="Next page"]','.b_widePag[title*="下一页"]']);
       var prev = pick(['a.sb_pagP','a[title="上一页"]','a[aria-label="上一页"]','a[aria-label="Previous page"]']);
+      var xhr = false;
+      if(!next && !prev){
+        try{
+          var host = String(location.hostname || '').toLowerCase();
+          var isBingHost = host === 'bing.com' || /\.bing\.com$/.test(host);
+          var isMobile = /Mobi|iPhone|iPod|Android/i.test(navigator.userAgent || '');
+          if(isBingHost && isMobile && /^\/search\/?$/i.test(location.pathname) && document.querySelector('#b_results')){
+            var cur = new URL(location.href);
+            var first = parseInt(cur.searchParams.get('first') || '1', 10);
+            if(isNaN(first) || first < 1) first = 1;
+            // 实测：手机版只有带 ds=mobileweb 且请求带 X-Requested-With 才真正换页
+            function pageURL(f){
+              var v = new URL(cur.href);
+              if(f <= 1) v.searchParams.delete('first');
+              else v.searchParams.set('first', String(f));
+              v.searchParams.set('ds', 'mobileweb');
+              return v.href;
+            }
+            next = pageURL(first + 10);
+            if(first > 1) prev = pageURL(first - 10);
+            xhr = true;
+          }
+        }catch(e){}
+      }
       if(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pagerBridge){
-        window.webkit.messageHandlers.pagerBridge.postMessage({action:'pagination', next:next, prev:prev});
+        window.webkit.messageHandlers.pagerBridge.postMessage({action:'pagination', next:next, prev:prev, xhr:xhr});
       }
     })();
     """#

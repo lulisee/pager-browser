@@ -267,8 +267,8 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
     @objc private func goForward() { current?.goForward() }
     @objc private func refreshPage() { current?.reloadPage() }
     @objc private func goHome() { current?.load(AppSettings.homeURL) }
-    @objc private func goPrevPage() { if let u = current?.prevPageURL { current?.load(u) } }
-    @objc private func goNextPage() { if let u = current?.nextPageURL { current?.load(u) } }
+    @objc private func goPrevPage() { current?.loadPrevPage() }
+    @objc private func goNextPage() { current?.loadNextPage() }
     @objc private func sharePage() { current?.sharePage() }
 
     @objc private func togglePicker() {
@@ -413,7 +413,7 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         progressBar.isHidden = tab.estimatedProgress >= 0.999
         let host = tab.url.host?.lowercased() ?? ""
         let isBing = host == "bing.com" || host.hasSuffix(".bing.com")
-        let showPaging = AppSettings.shared.bingPagination && isBing && AppSettings.shared.desktopMode
+        let showPaging = AppSettings.shared.bingPagination && isBing
         pagingBar.isHidden = !showPaging
         prevButton.isEnabled = tab.prevPageURL != nil
         nextButton.isEnabled = tab.nextPageURL != nil

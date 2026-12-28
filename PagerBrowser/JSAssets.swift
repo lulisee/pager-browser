@@ -338,7 +338,7 @@ enum JSAssets {
     })();
     """#
 
-    /// 读取 Bing 分页链接；手机版页面没有静态分页，按 first 参数推导（请求需带 X-Requested-With）
+    /// 读取 Bing 分页链接；手机版页面没有静态分页，按 first 参数推导（请求需带 X-Requested-With），并在结果底部注入上一页/下一页
     static let bingPaginationJS = #"""
     (function(){
       function pick(sels){
@@ -348,34 +348,102 @@ enum JSAssets {
         }
         return '';
       }
-      var next = pick(['a.sb_pagN','a[title="下一页"]','a[aria-label="下一页"]','a[aria-label="Next page"]','.b_widePag[title*="下一页"]']);
-      var prev = pick(['a.sb_pagP','a[title="上一页"]','a[aria-label="上一页"]','a[aria-label="Previous page"]']);
-      var xhr = false;
-      if(!next && !prev){
+      function post(msg){
         try{
-          var host = String(location.hostname || '').toLowerCase();
-          var isBingHost = host === 'bing.com' || /\.bing\.com$/.test(host);
-          var isMobile = /Mobi|iPhone|iPod|Android/i.test(navigator.userAgent || '');
-          if(isBingHost && isMobile && /^\/search\/?$/i.test(location.pathname) && document.querySelector('#b_results')){
-            var cur = new URL(location.href);
-            var first = parseInt(cur.searchParams.get('first') || '1', 10);
-            if(isNaN(first) || first < 1) first = 1;
-            // 实测：手机版只有带 ds=mobileweb 且请求带 X-Requested-With 才真正换页
-            function pageURL(f){
-              var v = new URL(cur.href);
-              if(f <= 1) v.searchParams.delete('first');
-              else v.searchParams.set('first', String(f));
-              v.searchParams.set('ds', 'mobileweb');
-              return v.href;
-            }
-            next = pageURL(first + 10);
-            if(first > 1) prev = pageURL(first - 10);
-            xhr = true;
+          if(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pagerBridge){
+            window.webkit.messageHandlers.pagerBridge.postMessage(msg);
           }
         }catch(e){}
       }
-      if(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pagerBridge){
-        window.webkit.messageHandlers.pagerBridge.postMessage({action:'pagination', next:next, prev:prev, xhr:xhr});
+      var next = pick(['a.sb_pagN','a[title="下一页"]','a[aria-label="下一页"]','a[aria-label="Next page"]','.b_widePag[title*="下一页"]']);
+      var prev = pick(['a.sb_pagP','a[title="上一页"]','a[aria-label="上一页"]','a[aria-label="Previous page"]']);
+
+      // 手机版：按 first 参数推导上一页/下一页
+      function mobilePages(){
+        try{
+          var host = String(location.hostname || '').toLowerCase();
+          if(!(host === 'bing.com' || /\.bing\.com$/.test(host))) return null;
+          if(!/^\/search\/?$/i.test(location.pathname)) return null;
+          if(!/Mobi|iPhone|iPod|Android/i.test(navigator.userAgent || '')) return null;
+          if(!document.querySelector('#b_results') && !document.querySelector('#b_content')) return null;
+          var cur = new URL(location.href);
+          var first = parseInt(cur.searchParams.get('first') || '1', 10);
+          if(isNaN(first) || first < 1) first = 1;
+          // 实测：手机版只有带 ds=mobileweb 且请求带 X-Requested-With 才真正换页
+          function pageURL(f){
+            var v = new URL(cur.href);
+            if(f <= 1) v.searchParams.delete('first');
+            else v.searchParams.set('first', String(f));
+            v.searchParams.set('ds', 'mobileweb');
+            return v.href;
+          }
+          return {first:first, prev:(first > 1 ? pageURL(first - 10) : ''), next:pageURL(first + 10)};
+        }catch(e){ return null; }
+      }
+
+      // 在结果列表底部插入「上一页 / 第 N 页 / 下一页」
+      function injectInline(m){
+        var id = 'pager-inline-pager';
+        var old = document.getElementById(id);
+        if(old && old.parentNode) old.parentNode.removeChild(old);
+        var wrap = document.createElement('div');
+        wrap.id = id;
+        wrap.setAttribute('style', 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin:14px 12px 22px;padding:10px 12px;border:1px solid rgba(0,0,0,.08);border-radius:12px;background:#f4f6fa;box-sizing:border-box;font-size:16px;');
+        function makeBtn(text, url, enabled){
+          var b = document.createElement('a');
+          b.textContent = text;
+          if(enabled){
+            b.setAttribute('href', url);
+            b.setAttribute('style', 'display:inline-block;padding:8px 14px;border-radius:9px;text-decoration:none;font-weight:600;color:#0a57c2;background:#ffffff;box-shadow:0 1px 2px rgba(0,0,0,.12);');
+            b.addEventListener('click', function(ev){
+              ev.preventDefault();
+              if(b.getAttribute('data-busy') === '1') return;
+              b.setAttribute('data-busy', '1');
+              b.style.opacity = '0.45';
+              post({action:'paginationNav', url:url, xhr:true});
+            });
+          } else {
+            b.setAttribute('href', 'javascript:void(0)');
+            b.setAttribute('style', 'display:inline-block;padding:8px 14px;border-radius:9px;text-decoration:none;font-weight:600;color:#b6bbc4;pointer-events:none;');
+          }
+          return b;
+        }
+        var left = makeBtn('‹ 上一页', m.prev, !!m.prev);
+        var mid = document.createElement('span');
+        mid.textContent = '第 ' + Math.max(1, Math.floor((m.first - 1) / 10) + 1) + ' 页';
+        mid.setAttribute('style', 'flex:1;text-align:center;color:#6b7280;font-size:14px;');
+        var right = makeBtn('下一页 ›', m.next, true);
+        wrap.appendChild(left);
+        wrap.appendChild(mid);
+        wrap.appendChild(right);
+        var results = document.getElementById('b_results');
+        if(results && results.parentNode){
+          results.parentNode.insertBefore(wrap, results.nextSibling);
+        } else {
+          var content = document.getElementById('b_content') || document.body || document.documentElement;
+          content.appendChild(wrap);
+        }
+      }
+
+      function report(){
+        if(next || prev){
+          post({action:'pagination', next:next, prev:prev, xhr:false});
+          return true;
+        }
+        var m = mobilePages();
+        if(!m) return false;
+        post({action:'pagination', next:m.next, prev:m.prev, xhr:true});
+        injectInline(m);
+        return true;
+      }
+
+      if(!report()){
+        // 页面结果可能异步渲染，稍后重试；最多约 8 秒
+        var tries = 0;
+        var timer = setInterval(function(){
+          tries++;
+          if(report() || tries >= 20) clearInterval(timer);
+        }, 400);
       }
     })();
     """#

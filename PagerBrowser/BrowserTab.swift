@@ -363,6 +363,12 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
             nextPageNeedsXHR = needXHR
             prevPageNeedsXHR = needXHR
             delegate?.tabDidUpdate(self)
+        case "paginationNav":
+            // 页面内注入的「上一页 / 下一页」：交给原生加载，手机版需带 X-Requested-With
+            if let u = httpURL(dict["url"] as? String) {
+                let needXHR = (dict["xhr"] as? Bool) ?? false
+                load(u, xhrHeader: needXHR)
+            }
         case "gmSet":
             if let k = dict["key"] as? String, let v = dict["value"] as? String, v.utf8.count < 256 * 1024 {
                 var values = AppSettings.shared.gmValues

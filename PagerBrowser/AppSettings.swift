@@ -48,7 +48,7 @@ final class AppSettings {
         set { ud.set(newValue, forKey: Key.desktopMode.rawValue) }
     }
     var customUA: String {
-        get { ud.string(forKey: Key.customUA.rawValue) ?? uaPresets[2].value }
+        get { ud.string(forKey: Key.customUA.rawValue) ?? AppSettings.uaPresets[2].value }
         set { ud.set(newValue, forKey: Key.customUA.rawValue) }
     }
     var useCustomUA: Bool {

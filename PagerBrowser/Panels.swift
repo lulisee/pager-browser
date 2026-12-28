@@ -243,12 +243,12 @@ final class RuleListViewController: UITableViewController {
 
 final class CookieViewController: UIViewController, UITableViewDelegate, UITableViewDataSource {
 
-    private let tab: BrowserTab?
+    private let browserTab: BrowserTab?
     private var cookies: [HTTPCookie] = []
     private let tableView = UITableView()
     private let infoLabel = UILabel()
 
-    init(tab: BrowserTab?) { self.tab = tab; super.init(nibName: nil, bundle: nil) }
+    init(tab: BrowserTab?) { self.browserTab = tab; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError() }
 
     override func viewDidLoad() {
@@ -290,7 +290,7 @@ final class CookieViewController: UIViewController, UITableViewDelegate, UITable
     @objc private func close() { dismiss(animated: true) }
 
     private func loadCookies() {
-        let store = tab?.webView.configuration.websiteDataStore.httpCookieStore
+        let store = browserTab?.webView.configuration.websiteDataStore.httpCookieStore
             ?? WKWebsiteDataStore.default().httpCookieStore
         store.getAllCookies { [weak self] list in
             let sorted = list.sorted { $0.domain < $1.domain }
@@ -304,7 +304,7 @@ final class CookieViewController: UIViewController, UITableViewDelegate, UITable
     }
 
     @objc private func scanTokens() {
-        tab?.scanTokens()
+        browserTab?.scanTokens()
     }
 
     @objc private func exportMenu() {

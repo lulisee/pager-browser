@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.1.0</string>
+	<string>1.2.0</string>
 	<key>CFBundleVersion</key>
-	<string>2</string>
+	<string>3</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UILaunchScreen</key>
@@ -83,5 +83,104 @@
 			</array>
 		</dict>
 	</array>
+	<key>CFBundleIcons</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array>
+				<string>AppIcon</string>
+			</array>
+			<key>CFBundleIconName</key>
+			<string>AppIcon</string>
+		</dict>
+		<key>CFBundleAlternateIcons</key>
+		<dict>
+			<key>icon_edge_swirl</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>icon_edge_swirl</string>
+				</array>
+			</dict>
+			<key>icon_edge_p</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>icon_edge_p</string>
+				</array>
+			</dict>
+			<key>icon_edge_bolt</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>icon_edge_bolt</string>
+				</array>
+			</dict>
+			<key>icon_ocean_swirl</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>icon_ocean_swirl</string>
+				</array>
+			</dict>
+			<key>icon_ocean_p</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>icon_ocean_p</string>
+				</array>
+			</dict>
+			<key>icon_ocean_bolt</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>icon_ocean_bolt</string>
+				</array>
+			</dict>
+			<key>icon_forest_swirl</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>icon_forest_swirl</string>
+				</array>
+			</dict>
+			<key>icon_forest_p</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>icon_forest_p</string>
+				</array>
+			</dict>
+			<key>icon_forest_bolt</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>icon_forest_bolt</string>
+				</array>
+			</dict>
+			<key>icon_sunset_swirl</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>icon_sunset_swirl</string>
+				</array>
+			</dict>
+			<key>icon_sunset_p</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>icon_sunset_p</string>
+				</array>
+			</dict>
+			<key>icon_sunset_bolt</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>icon_sunset_bolt</string>
+				</array>
+			</dict>
+		</dict>
+	</dict>
 </dict>
 </plist>

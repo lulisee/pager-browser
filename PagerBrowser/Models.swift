@@ -30,6 +30,7 @@ struct DownloadRecord: Codable, Equatable {
     let size: Int64
     let date: Date
     let localPath: String
+    var kind: String? = nil   // 手动任务：magnet / ed2k / thunder / torrent；nil 表示普通下载
 }
 
 struct UserScript: Codable, Equatable {

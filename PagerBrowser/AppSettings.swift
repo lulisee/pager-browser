@@ -27,7 +27,26 @@ final class AppSettings {
         case showImages = "pager_show_images"
         case toolbarPosition = "pager_toolbar_position"
         case sniffEnabled = "pager_sniff_enabled"
+        case zhihuBlock = "pager_zhihu_block"
+        case adBlockEnabled = "pager_adblock_enabled"
+        case adBlockGroups = "pager_adblock_groups"
+        case adBlockCustomDomains = "pager_adblock_custom_domains"
+        case iconBgColor = "pager_icon_bg_color"
+        case iconSymbol = "pager_icon_symbol"
     }
+
+    /// 图标背景色与内部符号的可选组合（与 Assets.xcassets 中的备用图标一一对应）
+    static let iconBgColors: [(key: String, title: String, hex: String)] = [
+        ("edge", "Edge 蓝绿", "#0B6BCB"),
+        ("ocean", "深海蓝", "#12477A"),
+        ("forest", "松林绿", "#0E7C66"),
+        ("sunset", "霞光红", "#C4443C")
+    ]
+    static let iconSymbols: [(key: String, title: String)] = [
+        ("swirl", "Edge 涡旋"),
+        ("p", "字母 P"),
+        ("bolt", "闪电")
+    ]
 
     static let uaPresets: [(title: String, value: String)] = [
         ("iPhone Safari 15.2 默认",
@@ -95,6 +114,54 @@ final class AppSettings {
     var sniffEnabled: Bool {
         get { ud.object(forKey: Key.sniffEnabled.rawValue) == nil ? true : ud.bool(forKey: Key.sniffEnabled.rawValue) }
         set { ud.set(newValue, forKey: Key.sniffEnabled.rawValue) }
+    }
+    var zhihuBlock: Bool {
+        get { ud.object(forKey: Key.zhihuBlock.rawValue) == nil ? true : ud.bool(forKey: Key.zhihuBlock.rawValue) }
+        set { ud.set(newValue, forKey: Key.zhihuBlock.rawValue) }
+    }
+    var adBlockEnabled: Bool {
+        get { ud.object(forKey: Key.adBlockEnabled.rawValue) == nil ? true : ud.bool(forKey: Key.adBlockEnabled.rawValue) }
+        set { ud.set(newValue, forKey: Key.adBlockEnabled.rawValue) }
+    }
+    /// 启用的广告平台分类 key，默认全部启用
+    var adBlockGroups: Set<String> {
+        get {
+            guard let arr = ud.array(forKey: Key.adBlockGroups.rawValue) as? [String] else {
+                // 默认启用国内/国外广告平台与信息流推广，统计追踪可由用户手动开启
+                return Set(AdBlockManager.allGroups.filter { $0.key != "tracking" }.map { $0.key })
+            }
+            return Set(arr)
+        }
+        set { ud.set(Array(newValue), forKey: Key.adBlockGroups.rawValue) }
+    }
+    var adBlockCustomDomains: [String] {
+        get { ud.array(forKey: Key.adBlockCustomDomains.rawValue) as? [String] ?? [] }
+        set { ud.set(newValue, forKey: Key.adBlockCustomDomains.rawValue) }
+    }
+    var iconBgColor: String {
+        get {
+            let v = ud.string(forKey: Key.iconBgColor.rawValue) ?? "edge"
+            return Self.iconBgColors.contains(where: { $0.key == v }) ? v : "edge"
+        }
+        set { ud.set(newValue, forKey: Key.iconBgColor.rawValue) }
+    }
+    var iconSymbol: String {
+        get {
+            let v = ud.string(forKey: Key.iconSymbol.rawValue) ?? "swirl"
+            return Self.iconSymbols.contains(where: { $0.key == v }) ? v : "swirl"
+        }
+        set { ud.set(newValue, forKey: Key.iconSymbol.rawValue) }
+    }
+    static var alternateIconName: String? {
+        let s = shared
+        if s.iconBgColor == "edge" && s.iconSymbol == "swirl" { return nil }
+        return "icon_\(s.iconBgColor)_\(s.iconSymbol)"
+    }
+    static var versionString: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "未知"
+    }
+    static var buildString: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "未知"
     }
 
     var bookmarks: [Bookmark] {

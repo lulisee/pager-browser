@@ -70,6 +70,178 @@ enum JSAssets {
     })();
     """#
 
+    /// 仅在 zhihu.com 注入：清理登录/注册弹窗、遮罩与「打开知乎 App」浮层，不误伤顶栏登录按钮
+    static let zhihuBlockJS = #"""
+    (function(){
+      if(window.__pagerZhihuTimer) return;
+      var SEL = [
+        '.LoginModal','[class*="LoginModal"]','[class*="loginModal"]',
+        '[class*="LoginDialog"]','[class*="login-dialog"]','[class*="signInModal"]',
+        '.login-modal','.login-dialog','.Modal-backdrop','.Modal-wrapper',
+        '[data-za-detail-view-path-module*="Login"]','.AppBanner',
+        '[class*="downloadApp"]','[class*="app-download"]','.OpenAppBanner'
+      ].join(',');
+      function isLoginLike(e){
+        var cls = String(e.className||'') + ' ' + String(e.id||'');
+        var txt = String(e.innerText||'').slice(0, 400);
+        if(/downloadApp|app-download|AppBanner|OpenAppBanner/i.test(cls)) return true;
+        if(/login|sign|modal|dialog/i.test(cls) && /登录|注册|Log in|Sign in|打开知乎/i.test(txt)) return true;
+        return false;
+      }
+      function kill(){
+        try{
+          var nodes = document.querySelectorAll(SEL);
+          for(var i=0;i<nodes.length;i++){
+            var e = nodes[i];
+            if(!e || !e.parentNode) continue;
+            if(isLoginLike(e)){
+              e.style.setProperty('display','none','important');
+              e.style.setProperty('visibility','hidden','important');
+            }
+          }
+          // 兜底：全屏 fixed 遮罩里若包含登录表单，一并隐藏
+          var fixeds = document.querySelectorAll('div[style*="position: fixed"],div[style*="position:fixed"]');
+          for(var j=0;j<fixeds.length && j<40;j++){
+            var f = fixeds[j];
+            if(!f.parentNode) continue;
+            var t = String(f.innerText||'').slice(0,300);
+            if(/登录|注册|打开知乎 App/i.test(t) && /登录|注册|密码|验证码|手机号/i.test(t) && t.length < 220){
+              f.style.setProperty('display','none','important');
+            }
+          }
+          document.body.style.overflow = '';
+          document.documentElement.style.overflow = '';
+        }catch(err){}
+      }
+      window.__pagerZhihuTimer = setInterval(kill, 500);
+      document.addEventListener('DOMContentLoaded', kill);
+      kill();
+    })();
+    """#
+
+    /// 国内外广告平台容器隐藏（网络层域名拦截由 WKContentRuleList 负责）
+    static let adBlockCSS = #"""
+    (function(){
+      if(!document.head || window.__pagerAdBlockCSS) return;
+      window.__pagerAdBlockCSS = true;
+      var s = document.createElement('style');
+      s.id = 'pager-adblock-css';
+      s.textContent = [
+        'ins.adsbygoogle,.adsbygoogle,[data-ad-client],',
+        '[class*="advertisement"],[class*="advertising"],[class*="ad-banner"],[class*="ad-container"],',
+        '[class*="ad-wrapper"],[class*="ad-slot"],[class*="sponsor-ad"],[class*="popup-ad"],',
+        '[id*="google_ads"],[id*="div-gpt-ad"],[id*="baidu_ad"],[id*="gdt_ad"],',
+        '.cpro-ad,.gdt-ad,.toutiao-ad,.csj-ad,.bytedance-ad,.adbox,.ad-wrap',
+        '{display:none !important;visibility:hidden !important;}'
+      ].join(' ');
+      document.head.appendChild(s);
+    })();
+    """#
+
+    /// 扫描网页视频，给视频加「独立播放」角标，并把视频清单上报到原生
+    static let videoScanJS = #"""
+    (function(){
+      if(window.__pagerVideoScanInstalled){
+        if(typeof window.__pagerVideoScan === 'function'){
+          try{ window.__pagerVideoScan(); }catch(e){}
+        }
+        return;
+      }
+      window.__pagerVideoScanInstalled = true;
+      function post(obj){
+        try{
+          if(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pagerBridge){
+            window.webkit.messageHandlers.pagerBridge.postMessage(obj);
+          }
+        }catch(e){}
+      }
+      function abs(raw){
+        try{
+          var u = new URL(raw, location.href);
+          if(u.protocol === 'http:' || u.protocol === 'https:') return u.href;
+        }catch(e){}
+        return '';
+      }
+      function nameOf(v, url){
+        var t = String(v.getAttribute('title') || v.getAttribute('aria-label') || '').trim();
+        if(t) return t.slice(0, 80);
+        try{ return decodeURIComponent(new URL(url).pathname.split('/').pop() || '') || '网页视频'; }
+        catch(e){ return '网页视频'; }
+      }
+      function srcOf(v){
+        var raw = v.currentSrc || v.getAttribute('src') || '';
+        if(!raw){
+          var s = v.querySelector('source[src]');
+          if(s) raw = s.getAttribute('src') || '';
+        }
+        return abs(raw);
+      }
+      var badges = [];
+      function layoutBadges(){
+        for(var i=0;i<badges.length;i++){
+          var pair = badges[i], v = pair[0], b = pair[1];
+          if(!v.parentNode){ b.style.display='none'; continue; }
+          var r = v.getBoundingClientRect();
+          if(r.width < 60 || r.height < 40 || r.bottom < 0 || r.top > window.innerHeight){
+            b.style.display='none';
+          } else {
+            b.style.display='block';
+            b.style.top = Math.max(4, r.top + 8) + 'px';
+            b.style.left = Math.max(4, Math.min(window.innerWidth - 86, r.right - 86)) + 'px';
+          }
+        }
+      }
+      function addBadge(v){
+        if(v.getAttribute('data-pager-video-badge') === '1') return;
+        v.setAttribute('data-pager-video-badge','1');
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = '独立播放';
+        b.setAttribute('data-pager-video-btn','1');
+        b.style.cssText = 'position:fixed;top:0;left:0;z-index:2147483640;display:none;' +
+          'background:rgba(11,107,203,.92);color:#fff;border:0;border-radius:6px;' +
+          'padding:5px 9px;font:12px/1.2 -apple-system,sans-serif;cursor:pointer;';
+        b.addEventListener('click', function(ev){
+          ev.preventDefault(); ev.stopPropagation();
+          var url = srcOf(v);
+          if(url) post({action:'openVideo', url:url, name:nameOf(v, url)});
+        });
+        (document.body || document.documentElement).appendChild(b);
+        badges.push([v, b]);
+      }
+      function scan(){
+        try{
+          var vs = document.querySelectorAll('video');
+          var items = [];
+          for(var i=0;i<vs.length;i++){
+            var v = vs[i];
+            var url = srcOf(v);
+            if(!url) continue;
+            addBadge(v);
+            items.push({url:url, name:nameOf(v, url)});
+          }
+          layoutBadges();
+          if(items.length) post({action:'videos', items:items});
+        }catch(e){}
+      }
+      window.addEventListener('scroll', layoutBadges, true);
+      window.addEventListener('resize', layoutBadges);
+      window.__pagerVideoScan = scan;
+      setTimeout(scan, 600);
+      window.addEventListener('load', function(){ setTimeout(scan, 500); });
+      try{
+        var mo = new MutationObserver(function(){
+          if(window.__pagerVideoScanTimer) return;
+          window.__pagerVideoScanTimer = setTimeout(function(){
+            window.__pagerVideoScanTimer = null; scan();
+          }, 800);
+        });
+        var root = document.body || document.documentElement;
+        if(root) mo.observe(root, {childList:true, subtree:true});
+      }catch(e){}
+    })();
+    """#
+
     /// 点选屏蔽注入的 CSS
     static func elementBlockCSS(_ rules: [String]) -> String {
         guard !rules.isEmpty else { return "" }

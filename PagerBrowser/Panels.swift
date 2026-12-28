@@ -36,13 +36,14 @@ func presentAfterDismiss(from vc: UIViewController, attempt: Int = 0, _ block: @
     }
 }
 
-// MARK: - UA 与浏览器设置
+// MARK: - 浏览器设置（与 User-Agent 分离）
 
-final class UAViewController: UITableViewController {
+final class SettingsViewController: UITableViewController {
 
-    private enum Row { case toolbarPosition, toggleUA, customUA, desktop, bingPage, bingCSS, csdn, block, sniff, privateMode, clearHistory, clearLogs }
-    private let rows: [Row] = [.toolbarPosition, .toggleUA, .customUA, .desktop, .bingPage, .bingCSS,
-                               .csdn, .block, .sniff, .privateMode, .clearHistory, .clearLogs]
+    private enum Row { case toolbarPosition, desktop, bingPage, bingCSS, csdn, zhihu, block, sniff, icon, adBlock, privateMode, clearHistory, clearLogs }
+    private let rows: [Row] = [.toolbarPosition, .desktop, .bingPage, .bingCSS,
+                               .csdn, .zhihu, .block, .sniff, .icon, .adBlock,
+                               .privateMode, .clearHistory, .clearLogs]
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -59,9 +60,8 @@ final class UAViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let s = AppSettings.shared
         let row = rows[indexPath.row]
-        let cell = UITableViewCell(style: (row == .customUA || row == .toolbarPosition) ? .subtitle : .default, reuseIdentifier: "ua")
+        let cell = UITableViewCell(style: (row == .toolbarPosition || row == .icon || row == .adBlock) ? .subtitle : .default, reuseIdentifier: "settings")
         cell.selectionStyle = .none
-        // 单元格会复用：先清掉上一行留下的 accessoryView / accessoryType，否则首行可能残留开关
         cell.accessoryView = nil
         cell.accessoryType = .none
         cell.textLabel?.textColor = .label
@@ -76,15 +76,6 @@ final class UAViewController: UITableViewController {
             cell.detailTextLabel?.textColor = .secondaryLabel
             cell.selectionStyle = .default
             cell.accessoryType = .disclosureIndicator
-        case .toggleUA:
-            cell.textLabel?.text = "使用自定义 User-Agent"
-            cell.accessoryView = sw(s.useCustomUA, #selector(toggleUseCustomUA))
-        case .customUA:
-            cell.textLabel?.text = "User-Agent 字符串（点击编辑）"
-            cell.detailTextLabel?.text = s.customUA
-            cell.detailTextLabel?.numberOfLines = 2
-            cell.detailTextLabel?.font = .systemFont(ofSize: 11)
-            cell.selectionStyle = .default
         case .desktop:
             cell.textLabel?.text = "默认电脑版模式（Bing 可翻页）"
             cell.accessoryView = sw(s.desktopMode, #selector(toggleDesktop))
@@ -97,21 +88,42 @@ final class UAViewController: UITableViewController {
         case .csdn:
             cell.textLabel?.text = "自动屏蔽 CSDN 登录弹窗"
             cell.accessoryView = sw(s.csdnBlock, #selector(toggleCSDN))
+        case .zhihu:
+            cell.textLabel?.text = "自动屏蔽知乎登录弹窗"
+            cell.accessoryView = sw(s.zhihuBlock, #selector(toggleZhihu))
         case .block:
             cell.textLabel?.text = "启用点选屏蔽规则"
             cell.accessoryView = sw(s.elementBlock, #selector(toggleBlock))
         case .sniff:
             cell.textLabel?.text = "自动嗅探页面文件（文件嗅探）"
             cell.accessoryView = sw(s.sniffEnabled, #selector(toggleSniff))
+        case .icon:
+            cell.textLabel?.text = "软件图标（背景色 / 内部符号）"
+            let bg = AppSettings.iconBgColors.first { $0.key == s.iconBgColor }?.title ?? "Edge 蓝绿"
+            let sym = AppSettings.iconSymbols.first { $0.key == s.iconSymbol }?.title ?? "Edge 涡旋"
+            cell.detailTextLabel?.text = "\(bg) · \(sym)"
+            cell.detailTextLabel?.font = .systemFont(ofSize: 11)
+            cell.detailTextLabel?.textColor = .secondaryLabel
+            cell.selectionStyle = .default
+            cell.accessoryType = .disclosureIndicator
+        case .adBlock:
+            cell.textLabel?.text = "国内外广告平台屏蔽"
+            cell.detailTextLabel?.text = s.adBlockEnabled ? "已启用（\(AdBlockManager.shared.enabledDomainCount) 个域名）" : "已关闭"
+            cell.detailTextLabel?.font = .systemFont(ofSize: 11)
+            cell.detailTextLabel?.textColor = .secondaryLabel
+            cell.selectionStyle = .default
+            cell.accessoryType = .disclosureIndicator
         case .privateMode:
             cell.textLabel?.text = "隐私模式（新标签页生效）"
             cell.accessoryView = sw(s.privateMode, #selector(togglePrivate))
         case .clearHistory:
             cell.textLabel?.text = "清除浏览历史"
             cell.textLabel?.textColor = .systemRed
+            cell.selectionStyle = .default
         case .clearLogs:
             cell.textLabel?.text = "清除运行日志"
             cell.textLabel?.textColor = .systemRed
+            cell.selectionStyle = .default
         }
         return cell
     }
@@ -122,44 +134,16 @@ final class UAViewController: UITableViewController {
         switch rows[indexPath.row] {
         case .toolbarPosition:
             let ac = UIAlertController(title: "搜索框和工具条位置", message: nil, preferredStyle: .actionSheet)
-            ac.addAction(UIAlertAction(title: "顶部", style: .default) { [weak self] _ in
-                self?.setToolbarPosition(.top)
-            })
-            ac.addAction(UIAlertAction(title: "底部", style: .default) { [weak self] _ in
-                self?.setToolbarPosition(.bottom)
-            })
+            ac.addAction(UIAlertAction(title: "顶部", style: .default) { [weak self] _ in self?.setToolbarPosition(.top) })
+            ac.addAction(UIAlertAction(title: "底部", style: .default) { [weak self] _ in self?.setToolbarPosition(.bottom) })
             ac.addAction(UIAlertAction(title: "取消", style: .cancel))
             ac.popoverPresentationController?.sourceView = view
             ac.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: 120, width: 1, height: 1)
             present(ac, animated: true)
-        case .customUA:
-            let ac = UIAlertController(title: "选择 UA 预设", message: nil, preferredStyle: .actionSheet)
-            for preset in AppSettings.uaPresets {
-                ac.addAction(UIAlertAction(title: preset.title, style: .default) { [weak self] _ in
-                    s.customUA = preset.value; s.useCustomUA = true; self?.tableView.reloadData(); self?.changed()
-                })
-            }
-            ac.addAction(UIAlertAction(title: "手动输入完整 UA", style: .default) { [weak self] _ in
-                guard let self = self else { return }
-                presentAfterDismiss(from: self) {
-                    let a = UIAlertController(title: "自定义 User-Agent", message: nil, preferredStyle: .alert)
-                    a.addTextField { $0.text = s.customUA }
-                    a.addAction(UIAlertAction(title: "保存", style: .default) { _ in
-                        let input = (a.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !input.isEmpty {
-                            s.customUA = input
-                            s.useCustomUA = true
-                        }
-                        self.tableView.reloadData(); self.changed()
-                    })
-                    a.addAction(UIAlertAction(title: "取消", style: .cancel))
-                    self.present(a, animated: true)
-                }
-            })
-            ac.addAction(UIAlertAction(title: "取消", style: .cancel))
-            ac.popoverPresentationController?.sourceView = view
-            ac.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: 120, width: 1, height: 1)
-            present(ac, animated: true)
+        case .icon:
+            navigationController?.pushViewController(IconSettingsViewController(style: .insetGrouped), animated: true)
+        case .adBlock:
+            navigationController?.pushViewController(AdBlockViewController(style: .insetGrouped), animated: true)
         case .clearHistory:
             s.clearHistory(); showMessage("历史已清空", from: self)
         case .clearLogs:
@@ -168,11 +152,11 @@ final class UAViewController: UITableViewController {
         }
     }
 
-    @objc private func toggleUseCustomUA(_ sw: UISwitch) { AppSettings.shared.useCustomUA = sw.isOn; changed() }
     @objc private func toggleDesktop(_ sw: UISwitch) { AppSettings.shared.desktopMode = sw.isOn; changed() }
     @objc private func togglePaging(_ sw: UISwitch) { AppSettings.shared.bingPagination = sw.isOn; changed() }
     @objc private func toggleBingCSS(_ sw: UISwitch) { AppSettings.shared.bingMobileCSS = sw.isOn; changed() }
     @objc private func toggleCSDN(_ sw: UISwitch) { AppSettings.shared.csdnBlock = sw.isOn; changed() }
+    @objc private func toggleZhihu(_ sw: UISwitch) { AppSettings.shared.zhihuBlock = sw.isOn; changed() }
     @objc private func toggleBlock(_ sw: UISwitch) { AppSettings.shared.elementBlock = sw.isOn; changed() }
     @objc private func toggleSniff(_ sw: UISwitch) { AppSettings.shared.sniffEnabled = sw.isOn; changed() }
     @objc private func togglePrivate(_ sw: UISwitch) { AppSettings.shared.privateMode = sw.isOn }
@@ -183,6 +167,87 @@ final class UAViewController: UITableViewController {
         NotificationCenter.default.post(name: .pagerChromeChanged, object: nil)
         tableView.reloadData()
     }
+}
+
+// MARK: - User-Agent（已从浏览器设置分离，入口在工具箱）
+
+final class UAViewController: UITableViewController {
+
+    private enum Row { case toggleUA, customUA }
+    private let rows: [Row] = [.toggleUA, .customUA]
+
+    override init(style: UITableView.Style) { super.init(style: style) }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "User-Agent 设置"
+        tableView.rowHeight = 58
+        navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done,
+                                                           target: self, action: #selector(close))
+    }
+    @objc private func close() { dismiss(animated: true) }
+    private func changed() { NotificationCenter.default.post(name: .pagerSettingsChanged, object: nil) }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { rows.count }
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        "启用自定义 UA 后，其优先级高于菜单中的手机版/电脑版切换；想用一键切换时请关闭此开关。"
+    }
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let s = AppSettings.shared
+        let row = rows[indexPath.row]
+        let cell = UITableViewCell(style: row == .customUA ? .subtitle : .default, reuseIdentifier: "ua")
+        cell.selectionStyle = .none
+        cell.accessoryView = nil
+        cell.accessoryType = .none
+        if row == .toggleUA {
+            cell.textLabel?.text = "使用自定义 User-Agent"
+            let sw = UISwitch(); sw.isOn = s.useCustomUA
+            sw.addTarget(self, action: #selector(toggleUseCustomUA(_:)), for: .valueChanged)
+            cell.accessoryView = sw
+        } else {
+            cell.textLabel?.text = "User-Agent 字符串（点击选预设 / 手输）"
+            cell.detailTextLabel?.text = s.customUA
+            cell.detailTextLabel?.numberOfLines = 2
+            cell.detailTextLabel?.font = .systemFont(ofSize: 11)
+            cell.detailTextLabel?.textColor = .secondaryLabel
+            cell.selectionStyle = .default
+        }
+        return cell
+    }
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard rows[indexPath.row] == .customUA else { return }
+        let s = AppSettings.shared
+        let ac = UIAlertController(title: "选择 UA 预设", message: nil, preferredStyle: .actionSheet)
+        for preset in AppSettings.uaPresets {
+            ac.addAction(UIAlertAction(title: preset.title, style: .default) { [weak self] _ in
+                s.customUA = preset.value; s.useCustomUA = true; self?.tableView.reloadData(); self?.changed()
+            })
+        }
+        ac.addAction(UIAlertAction(title: "手动输入完整 UA", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            presentAfterDismiss(from: self) {
+                let a = UIAlertController(title: "自定义 User-Agent", message: nil, preferredStyle: .alert)
+                a.addTextField { $0.text = s.customUA }
+                a.addAction(UIAlertAction(title: "保存", style: .default) { _ in
+                    let input = (a.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !input.isEmpty { s.customUA = input; s.useCustomUA = true }
+                    self.tableView.reloadData(); self.changed()
+                })
+                a.addAction(UIAlertAction(title: "取消", style: .cancel))
+                self.present(a, animated: true)
+            }
+        })
+        ac.addAction(UIAlertAction(title: "关闭自定义 UA（跟随模式切换）", style: .destructive) { [weak self] _ in
+            s.useCustomUA = false; self?.tableView.reloadData(); self?.changed()
+        })
+        ac.addAction(UIAlertAction(title: "取消", style: .cancel))
+        ac.popoverPresentationController?.sourceView = view
+        ac.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: 120, width: 1, height: 1)
+        present(ac, animated: true)
+    }
+    @objc private func toggleUseCustomUA(_ sw: UISwitch) { AppSettings.shared.useCustomUA = sw.isOn; changed() }
 }
 
 // MARK: - 屏蔽规则
@@ -485,6 +550,7 @@ final class DownloadListViewController: UITableViewController {
 
     private var sections: [Section] = []
     private let emptyLabel = UILabel()
+    var browserTab: BrowserTab?
 
     override init(style: UITableView.Style) { super.init(style: style) }
     required init?(coder: NSCoder) { fatalError() }
@@ -494,17 +560,22 @@ final class DownloadListViewController: UITableViewController {
         title = "下载管理"
         navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done,
                                                            target: self, action: #selector(close))
+        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .add,
+                                                            target: self, action: #selector(manualAdd))
         emptyLabel.numberOfLines = 0
         emptyLabel.textAlignment = .center
         emptyLabel.textColor = .secondaryLabel
         emptyLabel.font = .systemFont(ofSize: 14)
-        emptyLabel.text = "还没有下载记录\n\n在网页里点击下载链接，或在「文件嗅探」里点下载，\n文件会按类型保存在这里。"
+        emptyLabel.text = "还没有下载记录\n\n在网页里点击下载链接、在「文件嗅探」里点下载，\n或点右上角 ＋ 手动添加直链/迅雷/磁力/BT/电驴任务。"
         NotificationCenter.default.addObserver(self, selector: #selector(reloadList),
                                                name: .pagerDownloadFinished, object: nil)
         reloadList()
     }
 
     @objc private func close() { dismiss(animated: true) }
+    @objc private func manualAdd() {
+        navigationController?.pushViewController(ManualDownloadViewController(tab: browserTab), animated: true)
+    }
 
     @objc private func reloadList() {
         DispatchQueue.main.async { [weak self] in
@@ -529,7 +600,7 @@ final class DownloadListViewController: UITableViewController {
     }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         if section == sections.count - 1 {
-            return "点击文件可分享或另存为；左滑可删除。"
+            return "点击文件可分享或另存为；磁力/电驴等外部任务可复制链接或唤起下载器；左滑可删除。"
         }
         return nil
     }
@@ -554,6 +625,30 @@ final class DownloadListViewController: UITableViewController {
         let s = sections[indexPath.section]
         guard indexPath.row < s.records.count else { return }
         let rec = s.records[indexPath.row]
+        if let kind = rec.kind {
+            let ac = UIAlertController(title: rec.filename, message: rec.url,
+                                       preferredStyle: .actionSheet)
+            ac.addAction(UIAlertAction(title: "复制链接", style: .default) { _ in
+                UIPasteboard.general.string = rec.url
+                showMessage("已复制链接", from: self)
+            })
+            ac.addAction(UIAlertAction(title: "用外部下载器打开", style: .default) { _ in
+                if let u = URL(string: rec.url), UIApplication.shared.canOpenURL(u) {
+                    UIApplication.shared.open(u, options: [:], completionHandler: nil)
+                } else {
+                    showMessage("未安装支持 \(kind) 协议的应用，请复制链接到其他下载器", from: self)
+                }
+            })
+            ac.addAction(UIAlertAction(title: "删除记录", style: .destructive) { _ in
+                DownloadManager.shared.delete(rec)
+                self.reloadList()
+            })
+            ac.addAction(UIAlertAction(title: "取消", style: .cancel))
+            ac.popoverPresentationController?.sourceView = tableView
+            ac.popoverPresentationController?.sourceRect = tableView.rectForRow(at: indexPath)
+            present(ac, animated: true)
+            return
+        }
         guard FileManager.default.fileExists(atPath: rec.localPath) else {
             showMessage("文件已不存在，可能已被清理", from: self)
             return

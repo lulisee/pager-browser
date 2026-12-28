@@ -8,6 +8,9 @@ protocol BrowserTabDelegate: AnyObject {
     func tab(_ tab: BrowserTab, didPickBlockSelector selector: String, host: String, text: String)
     func tab(_ tab: BrowserTab, didScanTokens items: [[String: String]])
     func tab(_ tab: BrowserTab, didTriggerShare fileURL: URL)
+    func tab(_ tab: BrowserTab, didFindVideos items: [[String: String]])
+    func tab(_ tab: BrowserTab, didRequestVideoPlayer url: URL, name: String)
+    func tabDidReplaceWebView(_ tab: BrowserTab)
 }
 
 /// 避免 WKUserContentController 强持有 BrowserTab 造成循环引用
@@ -22,7 +25,7 @@ private final class BridgeReceiver: NSObject, WKScriptMessageHandler {
 final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     let id = UUID().uuidString
-    let webView: WKWebView
+    var webView: WKWebView
     weak var delegate: BrowserTabDelegate?
 
     var title: String = "新标签页"
@@ -36,12 +39,12 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var prevPageNeedsXHR = false
 
     private let receiver = BridgeReceiver()
+    private var didAddRuleList = false
     private var injectedHost: String?   // 最近一次注入脚本所针对的 host，避免重复重建
     private var injectionRetriedURL: String?   // 注入自检重试记录，防止死循环
     private var scopedFileURL: URL?     // loadFileURL 期间保持安全作用域访问
 
-    init(delegate: BrowserTabDelegate?, initialURL: URL? = nil) {
-        self.delegate = delegate
+    private func makeWebView() -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = AppSettings.shared.privateMode ? .nonPersistent() : .default()
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
@@ -49,22 +52,54 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         let cc = WKUserContentController()
         config.userContentController = cc
         let wv = WKWebView(frame: .zero, configuration: config)
-        wv.allowsBackForwardNavigationGestures = true
+        // 由 ViewController 的自定义边缘手势统一提供「右→左返回 / 左→右前进」，避免与原生手势方向冲突或双重触发
+        wv.allowsBackForwardNavigationGestures = false
         wv.allowsLinkPreview = true
         wv.scrollView.contentInsetAdjustmentBehavior = .automatic
+        return wv
+    }
+
+    init(delegate: BrowserTabDelegate?, initialURL: URL? = nil) {
+        self.delegate = delegate
+        let wv = makeWebView()
         self.webView = wv
         let start = initialURL ?? AppSettings.homeURL
         self.url = start
         super.init()
-        // super.init 之后才能访问 self 的其他属性；用 webView 生效后的 contentController 注册消息通道
-        let liveCC = webView.configuration.userContentController
+        attach(webView: wv)
+        load(start)
+    }
+
+    /// 绑定消息桥、代理与进度监听（init 与重建 WKWebView 共用）
+    private func attach(webView wv: WKWebView) {
+        let liveCC = wv.configuration.userContentController
         liveCC.add(receiver, name: "pagerPicker")
         liveCC.add(receiver, name: "pagerBridge")
         receiver.tab = self
         wv.navigationDelegate = self
         wv.uiDelegate = self
-        addProgressObserver()
-        load(start)
+        addProgressObserver(for: wv)
+    }
+
+    /// 重建 WKWebView：iOS 15 上对已有 WKWebView 改 customUserAgent 或内容拦截规则后 reload 可能不生效
+    func rebuildWebView() {
+        let target = webView.url ?? url
+        stopPicker()
+        webView.removeObserver(self, forKeyPath: #keyPath(WKWebView.estimatedProgress))
+        webView.configuration.userContentController.removeAllUserScripts()
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "pagerPicker")
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "pagerBridge")
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.stopLoading()
+        webView.removeFromSuperview()
+
+        let wv = makeWebView()
+        webView = wv
+        didAddRuleList = false
+        attach(webView: wv)
+        delegate?.tabDidReplaceWebView(self)
+        load(target)
     }
 
     deinit {
@@ -83,8 +118,8 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
-    private func addProgressObserver() {
-        webView.addObserver(self, forKeyPath: #keyPath(WKWebView.estimatedProgress), options: .new, context: nil)
+    private func addProgressObserver(for wv: WKWebView) {
+        wv.addObserver(self, forKeyPath: #keyPath(WKWebView.estimatedProgress), options: .new, context: nil)
     }
 
     // MARK: - 导航
@@ -187,6 +222,20 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
                                       injectionTime: .atDocumentStart, forMainFrameOnly: true))
         cc.addUserScript(WKUserScript(source: JSAssets.downloadHookJS,
                                       injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        cc.addUserScript(WKUserScript(source: JSAssets.videoScanJS,
+                                      injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        if s.adBlockEnabled {
+            cc.addUserScript(WKUserScript(source: JSAssets.adBlockCSS,
+                                          injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+            if !didAddRuleList, let ruleList = AdBlockManager.shared.currentRuleList() {
+                cc.add(ruleList)
+                didAddRuleList = true
+            }
+        }
+        if s.zhihuBlock && Self.host(host, matches: "zhihu.com") {
+            cc.addUserScript(WKUserScript(source: JSAssets.zhihuBlockJS,
+                                          injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        }
         if s.sniffEnabled {
             cc.addUserScript(WKUserScript(source: JSAssets.sniffJS,
                                           injectionTime: .atDocumentEnd, forMainFrameOnly: true))
@@ -409,6 +458,19 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         case "linkDownload":
             if let u = httpURL(dict["url"] as? String) {
                 startDownload(url: u, name: dict["name"] as? String)
+            }
+        case "videos":
+            if let raw = dict["items"] as? [[String: Any]] {
+                let items: [[String: String]] = raw.compactMap { d in
+                    guard let u = httpURL(d["url"] as? String) else { return nil }
+                    return ["url": u.absoluteString, "name": (d["name"] as? String) ?? "网页视频"]
+                }
+                if !items.isEmpty { delegate?.tab(self, didFindVideos: items) }
+            }
+        case "openVideo":
+            if let u = httpURL(dict["url"] as? String) {
+                delegate?.tab(self, didRequestVideoPlayer: u,
+                              name: (dict["name"] as? String) ?? "网页视频")
             }
         case "sniffed":
             if let raw = dict["items"] as? [[String: Any]] {
@@ -635,6 +697,7 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
             // 重复执行是幂等的：已安装则直接重新扫描上报一次，补抓异步渲染出来的文件链接
             webView.evaluateJavaScript(JSAssets.sniffJS, completionHandler: nil)
         }
+        webView.evaluateJavaScript(JSAssets.videoScanJS, completionHandler: nil)
         AppSettings.shared.addHistory(title: title, url: url.absoluteString)
         delegate?.tabDidUpdate(self)
         // 注入自检：若 bridgeJS 没有跑到（例如新文档未拾取到刚注册的脚本），重整一次并重载

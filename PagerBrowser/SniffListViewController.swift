@@ -97,7 +97,7 @@ final class SniffListViewController: UITableViewController {
     }
 
     @objc private func showDownloadDone(_ note: Notification) {
-        guard let rec = note.object as? DownloadRecord else { return }
+        guard let rec = note.object as? DownloadRecord, rec.kind == nil else { return }
         toast("下载完成：\(rec.filename)")
     }
 

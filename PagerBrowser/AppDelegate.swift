@@ -31,4 +31,5 @@ extension Notification.Name {
     static let pagerSniffUpdated = Notification.Name("pagerSniffUpdated")
     static let pagerChromeChanged = Notification.Name("pagerChromeChanged")
     static let pagerDownloadFailed = Notification.Name("pagerDownloadFailed")
+    static let pagerAdBlockChanged = Notification.Name("pagerAdBlockChanged")
 }

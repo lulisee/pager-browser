@@ -2,7 +2,7 @@ import Foundation
 import UIKit
 import WebKit
 
-final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDelegate {
+final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate {
 
     struct TabSummary: Equatable {
         let title: String
@@ -30,6 +30,9 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
     private var mainBottomConstraint: NSLayoutConstraint!
 
     private weak var tabListVC: TabListViewController?
+    private var currentVideos: [[String: String]] = []
+    private var lastGestureAt: TimeInterval = 0
+    private var lastUAKey: String = ""
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -55,6 +58,57 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
                                                name: .pagerChromeChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(handleKeyboardWillChange(_:)),
                                                name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(handleAdBlockChanged),
+                                               name: .pagerAdBlockChanged, object: nil)
+        setupNavigationGestures()
+    }
+
+    // MARK: - 导航手势（右→左返回上一页，左→右前进下一页）
+
+    private func setupNavigationGestures() {
+        // 边缘滑动与全屏横滑双保险，避开 WKWebView 原生手势方向与网页横向滚动冲突
+        let leftEdge = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleEdgeGesture(_:)))
+        leftEdge.edges = .left
+        leftEdge.delegate = self
+        let rightEdge = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleEdgeGesture(_:)))
+        rightEdge.edges = .right
+        rightEdge.delegate = self
+        let swipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeGesture(_:)))
+        swipeLeft.direction = .left
+        swipeLeft.delegate = self
+        let swipeRight = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeGesture(_:)))
+        swipeRight.direction = .right
+        swipeRight.delegate = self
+        [leftEdge, rightEdge, swipeLeft, swipeRight].forEach { webContainer.addGestureRecognizer($0) }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
+    }
+
+    private func canTriggerGesture() -> Bool {
+        let now = Date.timeIntervalSinceReferenceDate
+        guard now - lastGestureAt > 0.45 else { return false }
+        lastGestureAt = now
+        return true
+    }
+
+    @objc private func handleEdgeGesture(_ g: UIScreenEdgePanGestureRecognizer) {
+        guard g.state == .ended, canTriggerGesture() else { return }
+        if g.edges == .right { goBackByGesture() } else { goForwardByGesture() }
+    }
+
+    @objc private func handleSwipeGesture(_ g: UISwipeGestureRecognizer) {
+        guard g.state == .ended, canTriggerGesture() else { return }
+        if g.direction == .left { goBackByGesture() } else { goForwardByGesture() }
+    }
+
+    private func goBackByGesture() {
+        if let tab = current, tab.webView.canGoBack { tab.webView.goBack() }
+    }
+    private func goForwardByGesture() {
+        if let tab = current, tab.webView.canGoForward { tab.webView.goForward() }
     }
 
     // MARK: - UI
@@ -262,6 +316,7 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         // 清空容器里所有旧 webView，避免关闭其他标签/切换时残留下层幽灵视图
         webContainer.subviews.forEach { $0.removeFromSuperview() }
         currentIndex = index
+        currentVideos = []
         let tab = tabs[index]
         let wv = tab.webView
         // 用 autoresizing 代替约束，避免切换标签后旧约束残留在容器上
@@ -299,8 +354,16 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
 
     @objc private func refreshPage() { current?.reloadPage() }
     @objc private func goHome() { current?.load(AppSettings.homeURL) }
-    @objc private func goPrevPage() { current?.loadPrevPage() }
-    @objc private func goNextPage() { current?.loadNextPage() }
+    @objc private func goPrevPage() {
+        guard let tab = current else { return }
+        if tab.prevPageURL != nil { tab.loadPrevPage() }
+        else if tab.webView.canGoBack { tab.webView.goBack() }
+    }
+    @objc private func goNextPage() {
+        guard let tab = current else { return }
+        if tab.nextPageURL != nil { tab.loadNextPage() }
+        else if tab.webView.canGoForward { tab.webView.goForward() }
+    }
     @objc private func sharePage() { current?.sharePage() }
 
     @objc private func togglePicker() {
@@ -323,8 +386,21 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         present(ac, animated: true)
     }
 
+    /// 一键切换手机版/电脑版：关闭自定义 UA 覆盖并重建 WKWebView，确保 iOS 15.2 真正换 UA
+    private func switchBrowsingMode() {
+        let s = AppSettings.shared
+        s.useCustomUA = false
+        s.desktopMode.toggle()
+        s.customUA = s.desktopMode ? AppSettings.uaPresets[2].value : AppSettings.uaPresets[0].value
+        lastUAKey = "\(s.desktopMode)|\(s.useCustomUA)|\(s.customUA)"
+        tabs.forEach { $0.rebuildWebView() }
+        updateUI()
+        showToast(s.desktopMode ? "已切换到电脑版（重建页面以应用 UA）" : "已切换到手机版（重建页面以应用 UA）")
+    }
+
     @objc func openMenu() {
         let ac = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+        ac.addAction(UIAlertAction(title: "工具箱", style: .default) { [weak self] _ in self?.openToolbox() })
         ac.addAction(UIAlertAction(title: "回到首页", style: .default) { [weak self] _ in
             self?.goHome()
         })
@@ -334,11 +410,10 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         })
         let mode = AppSettings.shared.desktopMode ? "切换到手机版" : "切换到电脑版（可翻页）"
         ac.addAction(UIAlertAction(title: mode, style: .default) { [weak self] _ in
-            AppSettings.shared.desktopMode.toggle()
-            self?.applyGlobalSettings()
+            self?.switchBrowsingMode()
         })
-        ac.addAction(UIAlertAction(title: "浏览器设置与 User-Agent", style: .default) { [weak self] _ in
-            self?.pushPanel(UAViewController())
+        ac.addAction(UIAlertAction(title: "浏览器设置与图标", style: .default) { [weak self] _ in
+            self?.pushPanel(SettingsViewController())
         })
         let moveTitle = AppSettings.shared.toolbarPosition == .bottom ? "搜索框和工具条移到顶部" : "搜索框和工具条移到底部"
         ac.addAction(UIAlertAction(title: moveTitle, style: .default) { [weak self] _ in
@@ -349,17 +424,11 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
             self.showToast(next == .bottom ? "搜索框和工具条已移到底部" : "搜索框和工具条已移到顶部")
         })
         ac.addAction(UIAlertAction(title: "点选屏蔽广告", style: .default) { [weak self] _ in self?.togglePicker() })
-        ac.addAction(UIAlertAction(title: "屏蔽规则管理", style: .default) { [weak self] _ in
-            self?.pushPanel(RuleListViewController(style: .insetGrouped))
-        })
-        ac.addAction(UIAlertAction(title: "脚本管理器（本地 / 网络）", style: .default) { [weak self] _ in
-            self?.pushPanel(ScriptListViewController())
-        })
-        ac.addAction(UIAlertAction(title: "Cookie / Token 提取", style: .default) { [weak self] _ in
-            self?.pushPanel(CookieViewController(tab: self?.current))
-        })
         ac.addAction(UIAlertAction(title: "下载管理", style: .default) { [weak self] _ in
-            self?.pushPanel(DownloadListViewController(style: .insetGrouped))
+            guard let self = self else { return }
+            let vc = DownloadListViewController(style: .insetGrouped)
+            vc.browserTab = self.current
+            self.pushPanel(vc)
         })
         ac.addAction(UIAlertAction(title: "文件嗅探（页面里的可下载文件）", style: .default) { [weak self] _ in
             guard let self = self else { return }
@@ -377,18 +446,95 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         ac.addAction(UIAlertAction(title: "书签与历史", style: .default) { [weak self] _ in
             self?.pushPanel(BookmarkHistoryViewController())
         })
-        ac.addAction(UIAlertAction(title: "运行日志", style: .default) { [weak self] _ in
-            self?.pushPanel(LogViewController())
-        })
         ac.addAction(UIAlertAction(title: AppSettings.shared.privateMode ? "关闭隐私模式" : "开启隐私模式",
                                    style: .default) { [weak self] _ in
             AppSettings.shared.privateMode.toggle()
             self?.showToast("隐私模式已\(AppSettings.shared.privateMode ? "开启（新标签页生效）" : "关闭")")
         })
+        ac.addAction(UIAlertAction(title: "关于说明（版本 \(AppSettings.versionString)）", style: .default) { [weak self] _ in
+            self?.pushPanel(AboutViewController(style: .insetGrouped))
+        })
         ac.addAction(UIAlertAction(title: "取消", style: .cancel))
         ac.popoverPresentationController?.sourceView = menuButton
         ac.popoverPresentationController?.sourceRect = menuButton.bounds
         present(ac, animated: true)
+    }
+
+    /// 工具箱：实用工具 + 脚本/隐私/屏蔽集中入口
+    private func openToolbox() {
+        typealias Item = ToolboxViewController.Item
+        let tools: [Item] = [
+            Item(title: "整页截屏", subtitle: "把当前网页从头到尾拼成一张长图并分享/保存") { [weak self] in
+                guard let self = self else { return }
+                self.dismiss(animated: true)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { self.captureFullPage() }
+            },
+            Item(title: "独立视频播放器（当前页 \(currentVideos.count) 个视频）",
+                 subtitle: "快进快退、0.5–3 倍速、视频下载；也可直接点视频上的「独立播放」角标") { [weak self] in
+                guard let self = self else { return }
+                self.openVideoList()
+            },
+            Item(title: "手动添加下载任务", subtitle: "直链 / 迅雷 / 磁力 / BT 种子 / 电驴") { [weak self] in
+                guard let self = self else { return }
+                self.pushPanel(ManualDownloadViewController(tab: self.current))
+            },
+            Item(title: "关于说明", subtitle: "版本 \(AppSettings.versionString)（构建 \(AppSettings.buildString)）") { [weak self] in
+                self?.pushPanel(AboutViewController(style: .insetGrouped))
+            }
+        ]
+        let features: [Item] = [
+            Item(title: "脚本管理器（本地 / 网络）", subtitle: "导入、编辑与开关油猴脚本") { [weak self] in
+                self?.pushPanel(ScriptListViewController())
+            },
+            Item(title: "Cookie / Token 提取", subtitle: "查看与复制本 App 内 Cookie、扫描页面 Token") { [weak self] in
+                guard let self = self else { return }
+                self.pushPanel(CookieViewController(tab: self.current))
+            },
+            Item(title: "屏蔽规则管理", subtitle: "按域名归类查看与删除点选屏蔽规则") { [weak self] in
+                self?.pushPanel(RuleListViewController(style: .insetGrouped))
+            },
+            Item(title: "User-Agent 设置", subtitle: "自定义 UA 预设与手动输入（含微信 UA）") { [weak self] in
+                self?.pushPanel(UAViewController(style: .insetGrouped))
+            },
+            Item(title: "国内外广告平台屏蔽", subtitle: "已启用 \(AdBlockManager.shared.enabledDomainCount) 个域名，可自定义") { [weak self] in
+                self?.pushPanel(AdBlockViewController(style: .insetGrouped))
+            },
+            Item(title: "运行日志", subtitle: "查看加载、脚本、下载与屏蔽记录") { [weak self] in
+                self?.pushPanel(LogViewController())
+            }
+        ]
+        pushPanel(ToolboxViewController(sections: [
+            ToolboxViewController.Section(title: "实用工具", items: tools),
+            ToolboxViewController.Section(title: "脚本 · 隐私 · 屏蔽", items: features)
+        ]))
+    }
+
+    func openVideoList() {
+        guard let tab = current, !currentVideos.isEmpty else {
+            showToast("当前页面没有检测到视频"); return
+        }
+        let headers = videoRequestHeaders(for: tab)
+        let vc = VideoListViewController(items: currentVideos, headers: headers) { [weak self] url, name in
+            self?.current?.startDownload(url: url, name: name)
+            self?.showToast("已开始下载：\(name)")
+        }
+        pushPanel(vc)
+    }
+
+    func openVideoPlayer(url: URL, name: String) {
+        guard let tab = current else { return }
+        let headers = videoRequestHeaders(for: tab)
+        let vc = VideoPlayerViewController(url: url, name: name, headers: headers) { [weak self] u, n in
+            self?.current?.startDownload(url: u, name: n)
+            self?.showToast("已开始下载：\(n)")
+        }
+        pushPanel(vc)
+    }
+
+    private func videoRequestHeaders(for tab: BrowserTab) -> [String: String] {
+        var h: [String: String] = ["Referer": tab.url.absoluteString]
+        if let ua = tab.currentUA() { h["User-Agent"] = ua }
+        return h
     }
 
     private func pushPanel(_ vc: UIViewController, attempt: Int = 0) {
@@ -408,7 +554,9 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
     }
 
     private func showToast(_ text: String) {
+        view.viewWithTag(991)?.removeFromSuperview()
         let label = UILabel()
+        label.tag = 991
         label.text = text
         label.font = .systemFont(ofSize: 13, weight: .medium)
         label.textColor = .white
@@ -418,7 +566,8 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         label.clipsToBounds = true
         label.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(label)
-        let bottomOffset: CGFloat = AppSettings.shared.toolbarPosition == .bottom ? -152 : -60
+        // 底部翻页栏始终显示（46pt），toast 需要同时避开工具条与翻页栏
+        let bottomOffset: CGFloat = AppSettings.shared.toolbarPosition == .bottom ? -152 : -110
         NSLayoutConstraint.activate([
             label.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             label.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: bottomOffset),
@@ -472,16 +621,22 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         progressBar.isHidden = tab.estimatedProgress >= 0.999
         let host = tab.url.host?.lowercased() ?? ""
         let isBing = host == "bing.com" || host.hasSuffix(".bing.com")
-        let showPaging = AppSettings.shared.bingPagination && isBing
-        pagingBar.isHidden = !showPaging
-        prevButton.isEnabled = tab.prevPageURL != nil
-        nextButton.isEnabled = tab.nextPageURL != nil
-        if let first = tab.url.absoluteString.range(of: "first=") {
-            let tail = String(tab.url.absoluteString[first.upperBound...])
-            let num = Int(tail.prefix(while: { $0.isNumber })) ?? 1
-            pageLabel.text = "第 \(max(1, (num - 1) / 10 + 1)) 页"
+        // 底部「上一页 / 下一页」始终显示：Bing 走搜索分页，其他网页走浏览历史
+        pagingBar.isHidden = false
+        if isBing && AppSettings.shared.bingPagination {
+            prevButton.isEnabled = tab.prevPageURL != nil
+            nextButton.isEnabled = tab.nextPageURL != nil
+            if let first = tab.url.absoluteString.range(of: "first=") {
+                let tail = String(tab.url.absoluteString[first.upperBound...])
+                let num = Int(tail.prefix(while: { $0.isNumber })) ?? 1
+                pageLabel.text = "第 \(max(1, (num - 1) / 10 + 1)) 页"
+            } else {
+                pageLabel.text = "Bing 门户"
+            }
         } else {
-            pageLabel.text = "Bing 门户"
+            prevButton.isEnabled = tab.webView.canGoBack
+            nextButton.isEnabled = tab.webView.canGoForward
+            pageLabel.text = tab.webView.canGoBack || tab.webView.canGoForward ? "浏览历史" : (host.isEmpty ? "就绪" : host)
         }
         navigationController?.setNavigationBarHidden(true, animated: false)
     }
@@ -494,6 +649,21 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         }
         updateUI()
         tabListVC?.reloadFromBrowser()
+    }
+
+    func tabDidReplaceWebView(_ tab: BrowserTab) {
+        guard tab === current else { return }
+        switchTo(currentIndex)
+    }
+
+    func tab(_ tab: BrowserTab, didFindVideos items: [[String: String]]) {
+        guard tab === current else { return }
+        currentVideos = items
+    }
+
+    func tab(_ tab: BrowserTab, didRequestVideoPlayer url: URL, name: String) {
+        guard tab === current else { return }
+        openVideoPlayer(url: url, name: name)
     }
 
     func tab(_ tab: BrowserTab, didRequestNewTab url: URL) {
@@ -547,6 +717,7 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
 
     @objc private func handleDownloadFinished(_ note: Notification) {
         guard let rec = note.object as? DownloadRecord else { return }
+        guard rec.kind == nil, !rec.localPath.isEmpty else { return }  // 磁力/电驴等手动条目不弹「下载完成」
         guard presentedViewController == nil else { return }   // 已有弹窗时不叠加，记录仍在下载管理中
         let ac = UIAlertController(title: "下载完成", message: "\(rec.filename)（\(ByteCountFormatter.string(fromByteCount: rec.size, countStyle: .file))）",
                                    preferredStyle: .alert)
@@ -573,9 +744,22 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
     }
 
     @objc private func handleSettingsChanged() { applyGlobalSettings() }
+    @objc private func handleAdBlockChanged() {
+        // 内容拦截规则需在新 WKWebView 配置中生效
+        tabs.forEach { $0.rebuildWebView() }
+        updateUI()
+    }
 
     private func applyGlobalSettings() {
-        tabs.forEach { $0.applySettingsAndReload() }
+        let s = AppSettings.shared
+        let uaKey = "\(s.desktopMode)|\(s.useCustomUA)|\(s.customUA)"
+        // UA 相关设置改变必须重建 WKWebView，旧 WebView 改 customUserAgent 后 reload 可能仍沿用旧 UA
+        if !lastUAKey.isEmpty && uaKey != lastUAKey {
+            tabs.forEach { $0.rebuildWebView() }
+        } else {
+            tabs.forEach { $0.applySettingsAndReload() }
+        }
+        lastUAKey = uaKey
         updateUI()
     }
 

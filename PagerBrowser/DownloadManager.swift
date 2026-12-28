@@ -39,10 +39,10 @@ final class DownloadManager {
     }
 
     /// 在任意线程记录一条下载并在主线程发出通知
-    private func record(filename: String, url: String, mime: String, size: Int64, path: String) {
+    private func record(filename: String, url: String, mime: String, size: Int64, path: String, kind: String? = nil) {
         DispatchQueue.main.async {
             let rec = DownloadRecord(filename: filename, url: url, mime: mime,
-                                     size: size, date: Date(), localPath: path)
+                                     size: size, date: Date(), localPath: path, kind: kind)
             self.lock.lock()
             self.records.insert(rec, at: 0)
             if self.records.count > 200 { self.records = Array(self.records.prefix(200)) }
@@ -50,6 +50,11 @@ final class DownloadManager {
             self.lock.unlock()
             NotificationCenter.default.post(name: .pagerDownloadFinished, object: rec)
         }
+    }
+
+    /// 手动添加的非直链任务（磁力 / 电驴 / 迅雷链接），只保存条目，不落文件
+    func recordManual(kind: String, filename: String, url: String) {
+        record(filename: filename, url: url, mime: "", size: 0, path: "", kind: kind)
     }
 
     func download(url: URL, suggestedName: String? = nil, mime: String = "",
@@ -162,7 +167,7 @@ final class DownloadManager {
             records.remove(at: idx)
         }
         let stillReferenced = records.contains { $0.localPath == record.localPath }
-        if !stillReferenced {
+        if !stillReferenced && !record.localPath.isEmpty {
             try? fm.removeItem(atPath: record.localPath)
         }
         saveLocked()

@@ -4,7 +4,7 @@ import UIKit
 /// 文件嗅探面板：按类型分类列出当前页面里发现的可下载文件，点击可下载
 final class SniffListViewController: UITableViewController {
 
-    private weak var tab: BrowserTab?
+    private weak var browserTab: BrowserTab?
 
     private struct Section {
         let category: FileCategory
@@ -15,7 +15,7 @@ final class SniffListViewController: UITableViewController {
     private let emptyLabel = UILabel()
 
     init(tab: BrowserTab?) {
-        self.tab = tab
+        self.browserTab = tab
         super.init(style: .insetGrouped)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -63,7 +63,7 @@ final class SniffListViewController: UITableViewController {
         let ac = UIAlertController(title: "文件嗅探", message: nil, preferredStyle: .actionSheet)
         ac.addAction(UIAlertAction(title: "重新嗅探当前页", style: .default) { [weak self] _ in
             guard let self = self else { return }
-            guard let tab = self.tab else { self.toast("当前页面已关闭"); return }
+            guard let tab = self.browserTab else { self.toast("当前页面已关闭"); return }
             tab.webView.evaluateJavaScript(JSAssets.sniffJS, completionHandler: nil)
             self.toast("正在重新嗅探当前页…")
         })
@@ -79,7 +79,7 @@ final class SniffListViewController: UITableViewController {
     // MARK: - 下载
 
     private func download(_ entry: SniffManager.Entry) {
-        guard let tab = tab, let u = URL(string: entry.url) else {
+        guard let tab = browserTab, let u = URL(string: entry.url) else {
             presentAfterDismiss(from: self) {
                 showMessage("无法下载：页面已关闭或链接无效", from: self)
             }

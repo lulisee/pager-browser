@@ -47,13 +47,80 @@ enum JSAssets {
     })();
     """#
 
-    /// 仅在跨页翻页开启时隐藏 Bing 原生分页条，避免和底部原生翻页条重复；关闭翻页功能时保留原生分页
+    /// 隐藏 Bing 页面自带的「上一页 / 下一页」（桌面版 `.b_widePag/.sb_pag` 与移动版大圆角按钮），
+    /// 统一由 App 底部翻页栏接管，避免出现两套分页；关闭底部翻页时本脚本不注入，保留页面原生分页。
     static let bingHidePaginationJS = #"""
     (function(){
-      if(!document.head) return;
-      var s = document.getElementById('pager-hide-pag');
-      if(!s){ s = document.createElement('style'); s.id='pager-hide-pag'; document.head.appendChild(s); }
-      s.textContent = '.b_widePag,.sb_pag{display:none !important;}';
+      if(window.__pagerHidePagReady) return;
+      window.__pagerHidePagReady = true;
+      function applyStyle(){
+        var css = '.b_widePag,.sb_pag,.b_pag,.b_pager,#b_pager,.b_fpage{display:none !important;}';
+        var s = document.getElementById('pager-hide-pag');
+        if(!s){
+          s = document.createElement('style');
+          s.id = 'pager-hide-pag';
+          (document.head || document.documentElement).appendChild(s);
+        }
+        s.textContent = css;
+      }
+      function inResultArea(e){
+        try{
+          return !!(e.closest && e.closest('#b_results li.b_algo, #b_results .b_ans, #b_context, #b_sidebar, #b_header'));
+        }catch(err){ return false; }
+      }
+      function inPagerContext(e){
+        var p = e, i = 0;
+        while(p && i < 5){
+          var c = (typeof p.className === 'string' ? p.className : '') + ' ' + (p.id || '');
+          if(/pag|next|prev/i.test(c)) return true;
+          p = p.parentElement;
+          i++;
+        }
+        var al = (e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('title') || '');
+        return /下一页|上一页|next page|previous page/i.test(al);
+      }
+      function hideNode(e){
+        if(!e || !e.style || e.__pagerHidden) return;
+        e.__pagerHidden = true;
+        e.style.setProperty('display', 'none', 'important');
+        var p = e.parentElement;
+        if(p){
+          var pc = (typeof p.className === 'string' ? p.className : '') + ' ' + (p.id || '');
+          if(p.tagName === 'LI' || /pag/i.test(pc)){
+            p.style.setProperty('display', 'none', 'important');
+          }
+        }
+      }
+      function sweep(){
+        applyStyle();
+        var fixed = document.querySelectorAll('.b_widePag,.sb_pag,.b_pag,.b_pager,#b_pager,.b_fpage');
+        for(var i = 0; i < fixed.length; i++) hideNode(fixed[i]);
+        var cands = document.querySelectorAll('a,button,[role="button"]');
+        for(var j = 0; j < cands.length; j++){
+          var e = cands[j];
+          if(e.__pagerHidden || inResultArea(e)) continue;
+          var t = (e.textContent || '').replace(/\s+/g, '').trim();
+          if(!t || t.length > 14) continue;
+          var hit = /^(下一页|下页)(›|>|»)*$/i.test(t) ||
+                    /^(上一页|上页)(‹|<|«)*$/i.test(t) ||
+                    /^next(page)?[>›»]*$/i.test(t) ||
+                    /^prev(ious)?(page)?[<‹«]*$/i.test(t);
+          if(!hit || !inPagerContext(e)) continue;
+          hideNode(e);
+        }
+      }
+      var timer = null;
+      function schedule(){
+        if(timer) return;
+        timer = setTimeout(function(){ timer = null; sweep(); }, 200);
+      }
+      sweep();
+      try{
+        var mo = new MutationObserver(schedule);
+        mo.observe(document.documentElement, {childList:true, subtree:true});
+        // 移动版分页按钮由脚本后渲染，观察一段时间后断开，避免长期占用 CPU
+        setTimeout(function(){ mo.disconnect(); sweep(); }, 45000);
+      }catch(err){}
     })();
     """#
 
@@ -644,8 +711,22 @@ enum JSAssets {
           }
         }catch(e){}
       }
-      var next = pick(['a.sb_pagN','a[title="下一页"]','a[aria-label="下一页"]','a[aria-label="Next page"]','.b_widePag[title*="下一页"]']);
-      var prev = pick(['a.sb_pagP','a[title="上一页"]','a[aria-label="上一页"]','a[aria-label="Previous page"]']);
+      function pickText(re){
+        var cands = document.querySelectorAll('a[href]');
+        for(var i=0;i<cands.length;i++){
+          var e = cands[i];
+          try{
+            if(e.closest && e.closest('#b_results li.b_algo, #b_ans, #b_context')) continue;
+          }catch(err){}
+          var t = (e.textContent || '').replace(/\s+/g, '').trim();
+          if(t.length <= 14 && re.test(t) && /^https?:/i.test(e.href)) return e.href;
+        }
+        return '';
+      }
+      var next = pick(['a.sb_pagN','a[title="下一页"]','a[aria-label="下一页"]','a[aria-label="Next page"]','.b_widePag[title*="下一页"]']) ||
+                 pickText(/^(下一页|下页)(›|>|»)*$/i);
+      var prev = pick(['a.sb_pagP','a[title="上一页"]','a[aria-label="上一页"]','a[aria-label="Previous page"]']) ||
+                 pickText(/^(上一页|上页)(‹|<|«)*$/i);
 
       // 手机版：按 first 参数推导上一页/下一页
       function mobilePages(){
@@ -721,8 +802,8 @@ enum JSAssets {
         }
         var m = mobilePages();
         if(!m) return false;
+        // 底部已有常显的 App 翻页栏，这里只上报链接，不再往页面里插入第二套「上一页/下一页」
         post({action:'pagination', next:m.next, prev:m.prev, xhr:true});
-        injectInline(m);
         return true;
       }
 

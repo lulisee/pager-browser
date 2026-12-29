@@ -283,12 +283,11 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         if s.bingMobileCSS && Self.host(host, matches: "bing.com") && s.desktopMode {
             cc.addUserScript(WKUserScript(source: JSAssets.bingMobileCSS,
                                           injectionTime: .atDocumentEnd, forMainFrameOnly: true))
-            if s.bingPagination {
-                cc.addUserScript(WKUserScript(source: JSAssets.bingHidePaginationJS,
-                                              injectionTime: .atDocumentEnd, forMainFrameOnly: true))
-            }
         }
+        // 无论电脑版还是手机版 Bing，只要底部翻页栏开启，就隐藏页面自带分页，避免两套「下一页」重复
         if s.bingPagination && Self.host(host, matches: "bing.com") {
+            cc.addUserScript(WKUserScript(source: JSAssets.bingHidePaginationJS,
+                                          injectionTime: .atDocumentEnd, forMainFrameOnly: true))
             cc.addUserScript(WKUserScript(source: JSAssets.bingPaginationJS,
                                           injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         }

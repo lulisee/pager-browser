@@ -140,6 +140,12 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         prevPageNeedsXHR = false
         pickerActive = false
         reloadInjectedScripts(for: u)
+        // 原生 ALook 风格首页：不加载 Bing，交给 ViewController 的 HomeView 展示
+        if u.absoluteString == AppSettings.homeURL.absoluteString {
+            webView.stopLoading()
+            delegate?.tabDidUpdate(self)
+            return
+        }
         if u.isFileURL {
             // WKWebView 不能直接 load(URLRequest) 本地文件，必须 loadFileURL 且保持安全作用域访问
             scopedFileURL?.stopAccessingSecurityScopedResource()
@@ -170,13 +176,20 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func search(_ query: String) {
-        guard let u = AppSettings.bingSearchURL(query) else { return }
+        guard let u = AppSettings.shared.searchEngine.searchURL(query) else { return }
         load(u)
     }
 
     func goBack() { if webView.canGoBack { webView.goBack() } }
     func goForward() { if webView.canGoForward { webView.goForward() } }
-    func reloadPage() { reloadInjectedScripts(for: url); webView.reload() }
+    func reloadPage() {
+        guard url.absoluteString != AppSettings.homeURL.absoluteString else {
+            delegate?.tabDidUpdate(self)
+            return
+        }
+        reloadInjectedScripts(for: url)
+        webView.reload()
+    }
 
     func currentUA() -> String? {
         let s = AppSettings.shared
@@ -232,6 +245,10 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
                                       injectionTime: .atDocumentStart, forMainFrameOnly: true))
         cc.addUserScript(WKUserScript(source: JSAssets.videoScanJS,
                                       injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        if s.nightMode {
+            cc.addUserScript(WKUserScript(source: JSAssets.nightModeCSS,
+                                          injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        }
         if s.adBlockEnabled {
             cc.addUserScript(WKUserScript(source: JSAssets.adBlockCSS,
                                           injectionTime: .atDocumentEnd, forMainFrameOnly: true))

@@ -305,12 +305,13 @@ final class ManualDownloadViewController: UITableViewController, UITextFieldDele
     }
 
     private func startHTTP(_ url: URL, name: String?) {
-        guard let tab = browserTab else {
-            showMessage("页面已关闭，无法携带 Cookie 下载", from: self); return
+        if let tab = browserTab {
+            tab.startDownload(url: url, name: name)
+        } else {
+            DownloadManager.shared.download(url: url, suggestedName: name)
         }
-        tab.startDownload(url: url, name: name)
         UIPasteboard.general.string = url.absoluteString
-        showMessage("已开始下载，完成后可在「下载管理」查看", from: self)
+        showMessage("已开始内部下载，可在「下载管理」查看进度", from: self)
     }
 
     private func submit() {

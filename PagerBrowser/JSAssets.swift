@@ -4,6 +4,26 @@ import WebKit
 /// 所有注入页面的脚本集中在此，使用 raw multiline string 避免转义出错
 enum JSAssets {
 
+    /// ALook 风格夜间模式：优先使用网站自身 color-scheme，再对常见页面做低侵入深色适配
+    static let nightModeCSS = #"""
+    (function(){
+      if(!document.documentElement) return;
+      document.documentElement.style.colorScheme = 'dark';
+      var css = [
+        'html,body{background:#1c1c1e !important;color:#e5e5ea !important;}',
+        'body *:not(img):not(video):not(canvas):not(iframe):not(svg):not(path){background-color:transparent !important;}',
+        'a{color:#8db4ff !important;}',
+        'h1,h2,h3,h4,h5,h6,strong,b{color:#f2f2f7 !important;}',
+        'input,textarea,select{background:#2c2c2e !important;color:#f2f2f7 !important;border-color:#48484a !important;}',
+        'pre,code{background:#2c2c2e !important;color:#f2f2f7 !important;}',
+        'table,th,td{border-color:#48484a !important;}'
+      ].join('\n');
+      var s = document.getElementById('pager-night-css');
+      if(!s){ s = document.createElement('style'); s.id='pager-night-css'; document.head.appendChild(s); }
+      s.textContent = css;
+    })();
+    """#
+
     /// Bing 桌面版移动化排版：隐藏侧栏/广告，把结果列表收窄为单列
     static let bingMobileCSS = #"""
     (function(){

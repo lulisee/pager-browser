@@ -19,8 +19,13 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
     private let searchRow = UIStackView()
     private let toolbar = UIStackView()
     private let addressField = UITextField()
-    private let tabButton = UIButton(type: .system)
-    private let menuButton = UIButton(type: .system)
+    private weak var tabsButton: ToolbarButton?
+    private let backButton = ToolbarButton(symbol: "chevron.left", title: "返回", action: #selector(toolbarBack), target: nil)
+    private let forwardButton = ToolbarButton(symbol: "chevron.right", title: "前进", action: #selector(toolbarForward), target: nil)
+    private let desktopButton = ToolbarButton(symbol: "desktopcomputer", title: "电脑版", action: #selector(toolbarDesktop), target: nil)
+    private let downloadButton = ToolbarButton(symbol: "arrow.down.circle", title: "下载", action: #selector(openDownloads), target: nil)
+    private let nightButton = ToolbarButton(symbol: "moon", title: "夜间", action: #selector(toggleNightMode), target: nil)
+    private let homeView = HomeView(frame: .zero)
     private let progressBar = UIProgressView(progressViewStyle: .bar)
     private let webContainer = UIView()
     private let pagingBar = UIView()
@@ -28,6 +33,7 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
     private let nextButton = UIButton(type: .system)
     private let pageLabel = UILabel()
     private var mainBottomConstraint: NSLayoutConstraint!
+    private var searchRowHeight: NSLayoutConstraint!
 
     private weak var tabListVC: TabListViewController?
     private var currentVideos: [[String: String]] = []
@@ -71,7 +77,15 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
                                                name: .pagerAdBlockChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(handleAdBlockRulesReady),
                                                name: .pagerAdBlockRulesReady, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(handleAppearanceChanged),
+                                               name: .pagerAppearanceChanged, object: nil)
         setupNavigationGestures()
+        applyNightMode()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        applyNightMode()
     }
 
     // MARK: - 导航手势（右→左返回上一页，左→右前进下一页）
@@ -126,15 +140,18 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
 
     private func buildUI() {
         // 搜索框
-        addressField.placeholder = "搜索 Bing 或输入网址"
+        addressField.placeholder = "搜索或输入网址"
         addressField.keyboardType = .webSearch
         addressField.autocapitalizationType = .none
         addressField.autocorrectionType = .no
         addressField.returnKeyType = .go
         addressField.clearButtonMode = .whileEditing
         addressField.font = .systemFont(ofSize: 16)
-        addressField.backgroundColor = UIColor(red: 0.94, green: 0.95, blue: 0.97, alpha: 1)
-        addressField.layer.cornerRadius = 10
+        addressField.backgroundColor = UITheme.surface
+        addressField.textColor = UITheme.text
+        addressField.layer.cornerRadius = 12
+        addressField.layer.borderWidth = 0.5
+        addressField.layer.borderColor = UITheme.separator.cgColor
         addressField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
         addressField.leftViewMode = .always
         addressField.delegate = self
@@ -154,46 +171,48 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         searchRow.addArrangedSubview(addressField)
         searchRow.addArrangedSubview(refreshBtn)
 
-        // 工具条：点选屏蔽、分享、首页（正中间）、标签、菜单（前进/后退用系统手势）
-        toolbar.axis = .horizontal
+        // ALook 风格双排工具条：每行 5 个等宽按钮，所有按钮均分排列。
+        toolbar.axis = .vertical
+        toolbar.spacing = 0
+        toolbar.alignment = .fill
         toolbar.distribution = .fill
-        toolbar.alignment = .center
+        toolbar.backgroundColor = UITheme.surface
         toolbar.isLayoutMarginsRelativeArrangement = true
-        toolbar.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20)
-        func toolButton(_ title: String, _ action: Selector) -> UIButton {
-            let b = UIButton(type: .system)
-            b.setTitle(title, for: .normal)
-            b.titleLabel?.font = .systemFont(ofSize: 26)
-            b.heightAnchor.constraint(equalToConstant: 48).isActive = true
-            b.addTarget(self, action: action, for: .touchUpInside)
-            return b
+        toolbar.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4)
+
+        func toolbarRow(_ buttons: [UIButton]) -> UIStackView {
+            let row = UIStackView(arrangedSubviews: buttons)
+            row.axis = .horizontal
+            row.distribution = .fillEqually
+            row.alignment = .fill
+            row.spacing = 0
+            return row
         }
-        let picker = toolButton("⊘", #selector(togglePicker))
-        let share = toolButton("↗", #selector(sharePage))
-        let home = UIButton(type: .system)
-        let cfg = UIImage.SymbolConfiguration(pointSize: 25, weight: .medium)
-        home.setImage(UIImage(systemName: "house.fill", withConfiguration: cfg), for: .normal)
-        home.heightAnchor.constraint(equalToConstant: 48).isActive = true
-        home.addTarget(self, action: #selector(goHome), for: .touchUpInside)
-        home.accessibilityLabel = "首页"
-        tabButton.setTitle("标签 1", for: .normal)
-        tabButton.titleLabel?.font = .systemFont(ofSize: 17, weight: .medium)
-        tabButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
-        tabButton.addTarget(self, action: #selector(openTabList), for: .touchUpInside)
-        menuButton.setTitle("⋯", for: .normal)
-        menuButton.titleLabel?.font = .systemFont(ofSize: 28)
-        menuButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
-        menuButton.addTarget(self, action: #selector(openMenu), for: .touchUpInside)
-        // 两个等宽弹性占位使首页图标精确位于工具条正中
-        func spacer() -> UIView {
-            let v = UIView()
-            v.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
-            return v
-        }
-        [picker, share, spacer(), home, spacer(), tabButton, menuButton].forEach { toolbar.addArrangedSubview($0) }
+
+        let home = ToolbarButton(symbol: "house.fill", title: "首页", action: #selector(goHome), target: self)
+        let tabs = ToolbarButton(symbol: "square.on.square", title: "标签", action: #selector(openTabList), target: self)
+        tabsButton = tabs
+        let bookmarks = ToolbarButton(symbol: "book", title: "书签/历史", action: #selector(openBookmarks), target: self)
+        let share = ToolbarButton(symbol: "square.and.arrow.up", title: "分享", action: #selector(sharePage), target: self)
+        let menu = ToolbarButton(symbol: "ellipsis", title: "菜单", action: #selector(openMenu), target: self)
+        backButton.addTarget(self, action: #selector(toolbarBack), for: .touchUpInside)
+        forwardButton.addTarget(self, action: #selector(toolbarForward), for: .touchUpInside)
+        desktopButton.addTarget(self, action: #selector(toolbarDesktop), for: .touchUpInside)
+        downloadButton.addTarget(self, action: #selector(openDownloads), for: .touchUpInside)
+        nightButton.addTarget(self, action: #selector(toggleNightMode), for: .touchUpInside)
+        [backButton, forwardButton, home, tabs, menu].forEach { $0.heightAnchor.constraint(equalToConstant: 52).isActive = true }
+        [bookmarks, desktopButton, downloadButton, nightButton, share].forEach { $0.heightAnchor.constraint(equalToConstant: 52).isActive = true }
+        let topRow = toolbarRow([backButton, forwardButton, home, tabs, menu])
+        let bottomRow = toolbarRow([bookmarks, desktopButton, downloadButton, nightButton, share])
+        toolbar.addArrangedSubview(topRow)
+        toolbar.addArrangedSubview(bottomRow)
+        let topSeparator = UIView()
+        topSeparator.backgroundColor = UITheme.separator
+        topSeparator.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+        toolbar.insertArrangedSubview(topSeparator, at: 1)
 
         progressBar.trackTintColor = .clear
-        progressBar.progressTintColor = UIColor(red: 0.08, green: 0.35, blue: 0.68, alpha: 1)
+        progressBar.progressTintColor = UITheme.accent
 
         prevButton.setTitle("‹ 上一页", for: .normal)
         nextButton.setTitle("下一页 ›", for: .normal)
@@ -210,7 +229,7 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         pagingStack.distribution = .equalSpacing
         pagingStack.translatesAutoresizingMaskIntoConstraints = false
         pagingBar.addSubview(pagingStack)
-        pagingBar.backgroundColor = UIColor(red: 0.96, green: 0.97, blue: 0.99, alpha: 1)
+        pagingBar.backgroundColor = UITheme.surface
         pagingBar.layer.borderWidth = 0.5
         pagingBar.layer.borderColor = UIColor.separator.cgColor
         NSLayoutConstraint.activate([
@@ -234,14 +253,16 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         progressHeight.priority = UILayoutPriority(999)
         let pagingHeight = pagingBar.heightAnchor.constraint(equalToConstant: 46)
         pagingHeight.priority = UILayoutPriority(999)
+        searchRowHeight = searchRow.heightAnchor.constraint(equalToConstant: 44)
+        searchRowHeight.priority = UILayoutPriority(999)
         mainBottomConstraint = mainStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
         NSLayoutConstraint.activate([
             mainStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             mainStack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             mainStack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             mainBottomConstraint,
-            searchRow.heightAnchor.constraint(equalToConstant: 44),
-            toolbar.heightAnchor.constraint(equalToConstant: 52),
+            searchRowHeight,
+            toolbar.heightAnchor.constraint(equalToConstant: 104.5),
             progressHeight,
             pagingHeight
         ])
@@ -250,7 +271,18 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         webContainer.setContentCompressionResistancePriority(UILayoutPriority(1), for: .vertical)
         // 必须先建立视图层级（applyToolbarPosition 把 webContainer 加入 mainStack），再激活跨视图的高度约束
         applyToolbarPosition()
-        let heightHint = webContainer.heightAnchor.constraint(equalTo: view.heightAnchor, constant: -210)
+        homeView.translatesAutoresizingMaskIntoConstraints = false
+        webContainer.addSubview(homeView)
+        NSLayoutConstraint.activate([
+            homeView.topAnchor.constraint(equalTo: webContainer.topAnchor),
+            homeView.leadingAnchor.constraint(equalTo: webContainer.leadingAnchor),
+            homeView.trailingAnchor.constraint(equalTo: webContainer.trailingAnchor),
+            homeView.bottomAnchor.constraint(equalTo: webContainer.bottomAnchor)
+        ])
+        homeView.onSubmit = { [weak self] raw in self?.navigateInput(raw) }
+        homeView.onOpenURL = { [weak self] url in self?.current?.load(url); self?.updateUI() }
+        homeView.onChangeEngine = { [weak self] button in self?.showEnginePicker(source: button) }
+        let heightHint = webContainer.heightAnchor.constraint(equalTo: view.heightAnchor, constant: -230)
         heightHint.priority = UILayoutPriority(250)
         heightHint.isActive = true
         buildFindBar()
@@ -463,8 +495,8 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         guard tabs.indices.contains(index) else { return }
         if !findBar.isHidden { closeFindBar() }
         current?.stopPicker()
-        // 清空容器里所有旧 webView，避免关闭其他标签/切换时残留下层幽灵视图
-        webContainer.subviews.forEach { $0.removeFromSuperview() }
+        // 清空容器里所有旧 webView，避免关闭其他标签/切换时残留下层幽灵视图；首页层保留。
+        webContainer.subviews.forEach { if $0 !== homeView { $0.removeFromSuperview() } }
         currentIndex = index
         currentVideos = []
         let tab = tabs[index]
@@ -489,9 +521,7 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
 
     private func updateTabButton() {
         let title = "标签 \(tabs.count)"
-        if tabButton.title(for: .normal) != title {
-            tabButton.setTitle(title, for: .normal)
-        }
+        if tabsButton?.title(for: .normal) != title { tabsButton?.setTitle(title, for: .normal) }
     }
 
     @objc private func openTabList() {
@@ -502,8 +532,32 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
 
     // MARK: - 工具栏动作
 
+    @objc private func toolbarBack() { goBackByGesture() }
+    @objc private func toolbarForward() { goForwardByGesture() }
+    @objc private func toolbarDesktop() { switchBrowsingMode() }
+    @objc private func openDownloads() {
+        let vc = DownloadListViewController(style: .insetGrouped)
+        vc.browserTab = current
+        pushPanel(vc)
+    }
+    @objc private func openBookmarks() { pushPanel(BookmarkHistoryViewController()) }
+    @objc private func toggleNightMode() {
+        AppSettings.shared.nightMode.toggle()
+        applyNightMode()
+        tabs.forEach { $0.applySettingsAndReload() }
+        showToast(AppSettings.shared.nightMode ? "夜间模式已开启" : "夜间模式已关闭")
+    }
+    private func applyNightMode() {
+        view.window?.overrideUserInterfaceStyle = AppSettings.shared.nightMode ? .dark : .light
+        nightButton.setImage(UIImage(systemName: AppSettings.shared.nightMode ? "sun.max" : "moon",
+                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .medium)), for: .normal)
+        nightButton.setTitle(AppSettings.shared.nightMode ? "日间" : "夜间", for: .normal)
+        homeView.refreshEngine()
+    }
+    @objc private func handleAppearanceChanged() { applyNightMode() }
+
     @objc private func refreshPage() { current?.reloadPage() }
-    @objc private func goHome() { current?.load(AppSettings.homeURL) }
+    @objc private func goHome() { current?.load(AppSettings.homeURL); updateUI() }
     @objc private func goPrevPage() {
         guard let tab = current else { return }
         if tab.prevPageURL != nil { tab.loadPrevPage() }
@@ -601,8 +655,8 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
             self?.pushPanel(AboutViewController(style: .insetGrouped))
         })
         ac.addAction(UIAlertAction(title: "取消", style: .cancel))
-        ac.popoverPresentationController?.sourceView = menuButton
-        ac.popoverPresentationController?.sourceRect = menuButton.bounds
+        ac.popoverPresentationController?.sourceView = toolbar
+        ac.popoverPresentationController?.sourceRect = toolbar.bounds
         present(ac, animated: true)
     }
 
@@ -717,8 +771,8 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         label.clipsToBounds = true
         label.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(label)
-        // 底部翻页栏始终显示（46pt），toast 需要同时避开工具条与翻页栏
-        let bottomOffset: CGFloat = AppSettings.shared.toolbarPosition == .bottom ? -152 : -110
+        // 避开双排工具条与翻页栏
+        let bottomOffset: CGFloat = AppSettings.shared.toolbarPosition == .bottom ? -182 : -110
         NSLayoutConstraint.activate([
             label.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             label.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: bottomOffset),
@@ -738,12 +792,15 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
             findNext()
             return true
         }
-        guard let raw = textField.text?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            textField.resignFirstResponder(); return true
-        }
+        let raw = textField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         textField.resignFirstResponder()
+        navigateInput(raw)
+        return true
+    }
+
+    private func navigateInput(_ raw: String) {
+        guard !raw.isEmpty else { return }
         let lower = raw.lowercased()
-        // 只有像网址或域名的输入才直接打开，含中文的输入一律当搜索词
         let hostPattern = #"^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,}[a-zA-Z0-9-]*(:\d+)?([/?#].*)?$"#
         let ipPattern = #"^(\d{1,3}\.){3}\d{1,3}(:\d+)?([/?#].*)?$"#
         let looksLikeURL = lower.hasPrefix("http://") || lower.hasPrefix("https://") ||
@@ -756,7 +813,22 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
             let target = URL(string: raw) ?? URL(string: "https://" + (raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? raw))
             if let target = target { current?.load(target) } else { current?.search(raw) }
         }
-        return true
+        updateUI()
+    }
+
+    private func showEnginePicker(source: UIView) {
+        let ac = UIAlertController(title: "搜索引擎", message: nil, preferredStyle: .actionSheet)
+        for engine in AppSettings.SearchEngine.allCases {
+            ac.addAction(UIAlertAction(title: engine.title, style: AppSettings.shared.searchEngine == engine ? .destructive : .default) { [weak self] _ in
+                AppSettings.shared.searchEngine = engine
+                self?.homeView.refreshEngine()
+                self?.showToast("已切换到 \(engine.title)")
+            })
+        }
+        ac.addAction(UIAlertAction(title: "取消", style: .cancel))
+        ac.popoverPresentationController?.sourceView = source
+        ac.popoverPresentationController?.sourceRect = source.bounds
+        present(ac, animated: true)
     }
 
     func textFieldDidEndEditing(_ textField: UITextField) {
@@ -769,16 +841,29 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
     private func updateUI() {
         guard let tab = current else { return }
         updateTabButton()
+        let isHome = tab.url.absoluteString == AppSettings.homeURL.absoluteString
+        homeView.isHidden = !isHome
+        searchRowHeight.constant = isHome ? 0 : 44
+        searchRow.isHidden = isHome
+        if isHome { webContainer.bringSubviewToFront(homeView) }
         // 用户正在输入地址栏时不覆盖其内容
         if !addressField.isFirstResponder, addressField.text != tab.url.absoluteString {
             addressField.text = tab.url.absoluteString
         }
+        backButton.isEnabled = !isHome && tab.webView.canGoBack
+        forwardButton.isEnabled = !isHome && tab.webView.canGoForward
+        let modeTitle = AppSettings.shared.desktopMode ? "手机版" : "电脑版"
+        if desktopButton.title(for: .normal) != modeTitle { desktopButton.setTitle(modeTitle, for: .normal) }
         progressBar.setProgress(Float(tab.estimatedProgress), animated: true)
-        progressBar.isHidden = tab.estimatedProgress >= 0.999
+        progressBar.isHidden = isHome || tab.estimatedProgress >= 0.999
         let host = tab.url.host?.lowercased() ?? ""
         let isBing = host == "bing.com" || host.hasSuffix(".bing.com")
-        // 底部「上一页 / 下一页」始终显示：Bing 走搜索分页，其他网页走浏览历史
-        pagingBar.isHidden = false
+        // 首页隐藏翻页栏；浏览页始终显示，Bing 走搜索分页，其他网页走浏览历史
+        pagingBar.isHidden = isHome
+        if isHome {
+            navigationController?.setNavigationBarHidden(true, animated: false)
+            return
+        }
         if isBing && AppSettings.shared.bingPagination {
             prevButton.isEnabled = tab.prevPageURL != nil
             nextButton.isEnabled = tab.nextPageURL != nil

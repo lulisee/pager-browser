@@ -8,6 +8,40 @@ final class AppSettings {
         case top, bottom
     }
 
+    enum SearchEngine: String, CaseIterable {
+        case bing, baidu, google, sogou
+
+        var title: String {
+            switch self {
+            case .bing: return "Bing"
+            case .baidu: return "百度"
+            case .google: return "Google"
+            case .sogou: return "搜狗"
+            }
+        }
+
+        var homeURL: URL {
+            switch self {
+            case .bing: return URL(string: "https://www.bing.com/")!
+            case .baidu: return URL(string: "https://m.baidu.com/")!
+            case .google: return URL(string: "https://www.google.com/")!
+            case .sogou: return URL(string: "https://m.sogou.com/")!
+            }
+        }
+
+        func searchURL(_ query: String) -> URL? {
+            var cs = CharacterSet.urlQueryAllowed
+            cs.remove(charactersIn: "&=+?#%")
+            let encoded = query.addingPercentEncoding(withAllowedCharacters: cs) ?? query
+            switch self {
+            case .bing: return URL(string: "https://www.bing.com/search?q=" + encoded)
+            case .baidu: return URL(string: "https://m.baidu.com/s?word=" + encoded)
+            case .google: return URL(string: "https://www.google.com/search?q=" + encoded)
+            case .sogou: return URL(string: "https://m.sogou.com/web/searchList.jsp?keyword=" + encoded)
+            }
+        }
+    }
+
     private let ud = UserDefaults.standard
     private let lock = NSRecursiveLock()
 
@@ -33,6 +67,8 @@ final class AppSettings {
         case adBlockCustomDomains = "pager_adblock_custom_domains"
         case iconBgColor = "pager_icon_bg_color"
         case iconSymbol = "pager_icon_symbol"
+        case nightMode = "pager_night_mode"
+        case searchEngine = "pager_search_engine"
     }
 
     /// 图标背景色与内部符号的可选组合（与 Assets.xcassets 中的备用图标一一对应）
@@ -64,11 +100,7 @@ final class AppSettings {
     static let homeURL = URL(string: "https://www.bing.com/")!
 
     static func bingSearchURL(_ query: String) -> URL? {
-        // urlQueryAllowed 会放行 & = + ? # %，必须剔除，否则关键词里的这些字符会破坏查询串
-        var cs = CharacterSet.urlQueryAllowed
-        cs.remove(charactersIn: "&=+?#%")
-        let encoded = query.addingPercentEncoding(withAllowedCharacters: cs) ?? query
-        return URL(string: "https://www.bing.com/search?q=" + encoded)
+        SearchEngine.bing.searchURL(query)
     }
 
     var desktopMode: Bool {
@@ -108,7 +140,7 @@ final class AppSettings {
         set { ud.set(newValue, forKey: Key.showImages.rawValue) }
     }
     var toolbarPosition: ToolbarPosition {
-        get { ToolbarPosition(rawValue: ud.string(forKey: Key.toolbarPosition.rawValue) ?? "") ?? .top }
+        get { ToolbarPosition(rawValue: ud.string(forKey: Key.toolbarPosition.rawValue) ?? "") ?? .bottom }
         set { ud.set(newValue.rawValue, forKey: Key.toolbarPosition.rawValue) }
     }
     var sniffEnabled: Bool {
@@ -151,6 +183,14 @@ final class AppSettings {
             return Self.iconSymbols.contains(where: { $0.key == v }) ? v : "swirl"
         }
         set { ud.set(newValue, forKey: Key.iconSymbol.rawValue) }
+    }
+    var nightMode: Bool {
+        get { ud.bool(forKey: Key.nightMode.rawValue) }
+        set { ud.set(newValue, forKey: Key.nightMode.rawValue) }
+    }
+    var searchEngine: SearchEngine {
+        get { SearchEngine(rawValue: ud.string(forKey: Key.searchEngine.rawValue) ?? "") ?? .bing }
+        set { ud.set(newValue.rawValue, forKey: Key.searchEngine.rawValue) }
     }
     static var alternateIconName: String? {
         let s = shared

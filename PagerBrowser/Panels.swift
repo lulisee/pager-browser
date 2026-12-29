@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import WebKit
+import QuickLook
 
 extension Notification.Name {
     static let pagerLoadURL = Notification.Name("pagerLoadURL")
@@ -40,10 +41,10 @@ func presentAfterDismiss(from vc: UIViewController, attempt: Int = 0, _ block: @
 
 final class SettingsViewController: UITableViewController {
 
-    private enum Row { case toolbarPosition, desktop, bingPage, bingCSS, csdn, zhihu, block, sniff, icon, adBlock, privateMode, clearHistory, clearLogs }
+    private enum Row { case toolbarPosition, desktop, bingPage, bingCSS, csdn, zhihu, block, sniff, icon, adBlock, privateMode, nightMode, searchEngine, clearHistory, clearLogs }
     private let rows: [Row] = [.toolbarPosition, .desktop, .bingPage, .bingCSS,
                                .csdn, .zhihu, .block, .sniff, .icon, .adBlock,
-                               .privateMode, .clearHistory, .clearLogs]
+                               .privateMode, .nightMode, .searchEngine, .clearHistory, .clearLogs]
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -60,7 +61,7 @@ final class SettingsViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let s = AppSettings.shared
         let row = rows[indexPath.row]
-        let cell = UITableViewCell(style: (row == .toolbarPosition || row == .icon || row == .adBlock) ? .subtitle : .default, reuseIdentifier: "settings")
+        let cell = UITableViewCell(style: (row == .toolbarPosition || row == .icon || row == .adBlock || row == .searchEngine) ? .subtitle : .default, reuseIdentifier: "settings")
         cell.selectionStyle = .none
         cell.accessoryView = nil
         cell.accessoryType = .none
@@ -116,6 +117,16 @@ final class SettingsViewController: UITableViewController {
         case .privateMode:
             cell.textLabel?.text = "隐私模式（新标签页生效）"
             cell.accessoryView = sw(s.privateMode, #selector(togglePrivate))
+        case .nightMode:
+            cell.textLabel?.text = "夜间模式"
+            cell.accessoryView = sw(s.nightMode, #selector(toggleNight))
+        case .searchEngine:
+            cell.textLabel?.text = "默认搜索引擎"
+            cell.detailTextLabel?.text = s.searchEngine.title
+            cell.detailTextLabel?.font = .systemFont(ofSize: 12)
+            cell.detailTextLabel?.textColor = .secondaryLabel
+            cell.selectionStyle = .default
+            cell.accessoryType = .disclosureIndicator
         case .clearHistory:
             cell.textLabel?.text = "清除浏览历史"
             cell.textLabel?.textColor = .systemRed
@@ -144,6 +155,18 @@ final class SettingsViewController: UITableViewController {
             navigationController?.pushViewController(IconSettingsViewController(style: .insetGrouped), animated: true)
         case .adBlock:
             navigationController?.pushViewController(AdBlockViewController(style: .insetGrouped), animated: true)
+        case .searchEngine:
+            let ac = UIAlertController(title: "默认搜索引擎", message: nil, preferredStyle: .actionSheet)
+            for engine in AppSettings.SearchEngine.allCases {
+                ac.addAction(UIAlertAction(title: engine.title, style: .default) { [weak self] _ in
+                    s.searchEngine = engine
+                    self?.tableView.reloadData()
+                })
+            }
+            ac.addAction(UIAlertAction(title: "取消", style: .cancel))
+            ac.popoverPresentationController?.sourceView = view
+            ac.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: 120, width: 1, height: 1)
+            present(ac, animated: true)
         case .clearHistory:
             s.clearHistory(); showMessage("历史已清空", from: self)
         case .clearLogs:
@@ -160,6 +183,11 @@ final class SettingsViewController: UITableViewController {
     @objc private func toggleBlock(_ sw: UISwitch) { AppSettings.shared.elementBlock = sw.isOn; changed() }
     @objc private func toggleSniff(_ sw: UISwitch) { AppSettings.shared.sniffEnabled = sw.isOn; changed() }
     @objc private func togglePrivate(_ sw: UISwitch) { AppSettings.shared.privateMode = sw.isOn }
+    @objc private func toggleNight(_ sw: UISwitch) {
+        AppSettings.shared.nightMode = sw.isOn
+        NotificationCenter.default.post(name: .pagerAppearanceChanged, object: nil)
+        NotificationCenter.default.post(name: .pagerSettingsChanged, object: nil)
+    }
 
     private func setToolbarPosition(_ pos: AppSettings.ToolbarPosition) {
         AppSettings.shared.toolbarPosition = pos
@@ -539,7 +567,19 @@ final class TokenResultViewController: UITableViewController {
     }
 }
 
-// MARK: - 下载管理
+// MARK: - 下载管理（ALook 风格：下载中 / 已完成 + 分类文件管理）
+
+private final class FilePreviewViewController: QLPreviewController, QLPreviewControllerDataSource {
+    private let fileURL: URL
+    init(fileURL: URL) {
+        self.fileURL = fileURL
+        super.init(nibName: nil, bundle: nil)
+        dataSource = self
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { fileURL as QLPreviewItem }
+}
 
 final class DownloadListViewController: UITableViewController {
 
@@ -548,9 +588,14 @@ final class DownloadListViewController: UITableViewController {
         let records: [DownloadRecord]
     }
 
+    private let segment = UISegmentedControl(items: ["下载中", "已完成"])
+    private var activeRecords: [DownloadRecord] = []
     private var sections: [Section] = []
     private let emptyLabel = UILabel()
+    private var refreshTimer: Timer?
     var browserTab: BrowserTab?
+
+    private var showingActive: Bool { segment.selectedSegmentIndex == 0 }
 
     override init(style: UITableView.Style) { super.init(style: style) }
     required init?(coder: NSCoder) { fatalError() }
@@ -562,114 +607,213 @@ final class DownloadListViewController: UITableViewController {
                                                            target: self, action: #selector(close))
         navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .add,
                                                             target: self, action: #selector(manualAdd))
+        segment.selectedSegmentIndex = 0
+        segment.addTarget(self, action: #selector(segmentChanged), for: .valueChanged)
+        navigationItem.titleView = segment
+        tableView.rowHeight = 74
+
         emptyLabel.numberOfLines = 0
         emptyLabel.textAlignment = .center
         emptyLabel.textColor = .secondaryLabel
         emptyLabel.font = .systemFont(ofSize: 14)
-        emptyLabel.text = "还没有下载记录\n\n在网页里点击下载链接、在「文件嗅探」里点下载，\n或点右上角 ＋ 手动添加直链/迅雷/磁力/BT/电驴任务。"
+
+        NotificationCenter.default.addObserver(self, selector: #selector(reloadList),
+                                               name: .pagerDownloadsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(reloadList),
                                                name: .pagerDownloadFinished, object: nil)
         reloadList()
+        startRefreshTimer()
+    }
+
+    deinit { refreshTimer?.invalidate() }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        refreshTimer?.invalidate(); refreshTimer = nil
+    }
+
+    private func startRefreshTimer() {
+        refreshTimer?.invalidate()
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in
+            guard let self = self, self.showingActive, !self.activeRecords.isEmpty else { return }
+            self.reloadList()
+        }
     }
 
     @objc private func close() { dismiss(animated: true) }
     @objc private func manualAdd() {
         navigationController?.pushViewController(ManualDownloadViewController(tab: browserTab), animated: true)
     }
+    @objc private func segmentChanged() {
+        emptyLabel.text = showingActive ? "当前没有下载任务\n\n在网页里点击下载链接，或点右上角 ＋ 添加直链。" : "还没有已完成的文件\n\n下载完成后会自动按类型归类到这里。"
+        reloadList()
+        startRefreshTimer()
+    }
 
     @objc private func reloadList() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            let all = DownloadManager.shared.all
-            self.sections = FileCategory.allCases.compactMap { cat in
-                let list = all.filter { FileCategory.of(name: $0.filename, mime: $0.mime) == cat }
-                return list.isEmpty ? nil : Section(category: cat, records: list)
-            }
-            self.tableView.backgroundView = all.isEmpty ? self.emptyLabel : nil
-            self.tableView.reloadData()
+        let all = DownloadManager.shared.all
+        activeRecords = all.filter { $0.status.isActive }.sorted { $0.date > $1.date }
+        let completed = all.filter { $0.status == .completed }
+        sections = FileCategory.allCases.compactMap { cat in
+            let list = completed.filter { FileCategory.of(name: $0.filename, mime: $0.mime) == cat }
+            return list.isEmpty ? nil : Section(category: cat, records: list)
         }
+        tableView.backgroundView = (showingActive ? activeRecords.isEmpty : completed.isEmpty) ? emptyLabel : nil
+        tableView.reloadData()
     }
 
-    override func numberOfSections(in tableView: UITableView) -> Int { sections.count }
+    override func numberOfSections(in tableView: UITableView) -> Int { showingActive ? 1 : sections.count }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        sections[section].records.count
+        showingActive ? activeRecords.count : sections[section].records.count
     }
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        let s = sections[section]
-        return "\(s.category.title)（\(s.records.count)）"
+        showingActive ? "任务（\(activeRecords.count)）" : "\(sections[section].category.title)（\(sections[section].records.count)）"
     }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        if section == sections.count - 1 {
-            return "点击文件可分享或另存为；磁力/电驴等外部任务可复制链接或唤起下载器；左滑可删除。"
+        if showingActive && section == 0 {
+            return "点击任务可暂停、继续、重试或取消；下载在 App 内部完成，支持后台继续。"
+        }
+        if !showingActive && section == sections.count - 1 {
+            return "点击文件可预览、分享或另存为；左滑删除。磁力/电驴等 P2P 链接仍需外部下载器。"
         }
         return nil
     }
+
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        if showingActive {
+            let rec = activeRecords[indexPath.row]
+            let cell = UITableViewCell(style: .subtitle, reuseIdentifier: "active")
+            cell.textLabel?.text = rec.filename
+            cell.textLabel?.font = .systemFont(ofSize: 14, weight: .medium)
+            cell.textLabel?.numberOfLines = 1
+            let sizeText = rec.size > 0 ? "\(ByteCountFormatter.string(fromByteCount: rec.downloadedBytes, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: rec.size, countStyle: .file))" : ByteCountFormatter.string(fromByteCount: rec.downloadedBytes, countStyle: .file)
+            cell.detailTextLabel?.text = "\(rec.status.title) · \(sizeText)"
+            cell.detailTextLabel?.font = .systemFont(ofSize: 12)
+            cell.detailTextLabel?.textColor = rec.status == .failed ? .systemRed : .secondaryLabel
+            let progress = UIProgressView(progressViewStyle: .default)
+            progress.progress = Float(rec.progress)
+            progress.trackTintColor = UITheme.separator
+            progress.progressTintColor = rec.status == .failed ? .systemRed : UITheme.accent
+            progress.translatesAutoresizingMaskIntoConstraints = false
+            cell.contentView.addSubview(progress)
+            NSLayoutConstraint.activate([
+                progress.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 16),
+                progress.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -16),
+                progress.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -10),
+                progress.heightAnchor.constraint(equalToConstant: 3)
+            ])
+            return cell
+        }
         let s = sections[indexPath.section]
-        guard indexPath.row < s.records.count else { return UITableViewCell() }
         let r = s.records[indexPath.row]
-        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: "done")
         cell.textLabel?.text = r.filename
         cell.textLabel?.font = .systemFont(ofSize: 14)
         cell.textLabel?.numberOfLines = 1
+        cell.imageView?.image = UIImage(systemName: Self.symbol(for: s.category))
+        cell.imageView?.tintColor = UITheme.accent
         let size = ByteCountFormatter.string(fromByteCount: r.size, countStyle: .file)
         let date = DateFormatter.localizedString(from: r.date, dateStyle: .short, timeStyle: .short)
-        cell.detailTextLabel?.text = "\(size) · \(date)\n\(r.url)"
-        cell.detailTextLabel?.numberOfLines = 2
+        cell.detailTextLabel?.text = "\(size) · \(date)"
         cell.detailTextLabel?.font = .systemFont(ofSize: 11)
         cell.detailTextLabel?.textColor = .secondaryLabel
+        cell.accessoryType = .disclosureIndicator
         return cell
     }
+
+    private static func symbol(for category: FileCategory) -> String {
+        switch category {
+        case .document: return "doc.text"
+        case .archive: return "archivebox"
+        case .media: return "play.rectangle"
+        case .image: return "photo"
+        case .installer: return "app"
+        case .other: return "paperclip"
+        }
+    }
+
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
+        if showingActive {
+            let rec = activeRecords[indexPath.row]
+            showActiveActions(rec, source: tableView.rectForRow(at: indexPath))
+            return
+        }
         let s = sections[indexPath.section]
-        guard indexPath.row < s.records.count else { return }
         let rec = s.records[indexPath.row]
-        if let kind = rec.kind {
-            let ac = UIAlertController(title: rec.filename, message: rec.url,
-                                       preferredStyle: .actionSheet)
-            ac.addAction(UIAlertAction(title: "复制链接", style: .default) { _ in
-                UIPasteboard.general.string = rec.url
-                showMessage("已复制链接", from: self)
+        showCompletedActions(rec, source: tableView.rectForRow(at: indexPath))
+    }
+
+    private func showActiveActions(_ rec: DownloadRecord, source: CGRect) {
+        let ac = UIAlertController(title: rec.filename, message: "\(rec.status.title)\n\(rec.errorMessage ?? rec.url)", preferredStyle: .actionSheet)
+        if rec.status == .paused || rec.status == .failed || rec.status == .canceled {
+            ac.addAction(UIAlertAction(title: rec.status == .failed ? "重试" : "继续", style: .default) { [weak self] _ in
+                if rec.status == .failed || rec.status == .canceled { DownloadManager.shared.retry(id: rec.id) }
+                else { DownloadManager.shared.resume(id: rec.id) }
+                self?.reloadList()
             })
-            ac.addAction(UIAlertAction(title: "用外部下载器打开", style: .default) { _ in
-                if let u = URL(string: rec.url), UIApplication.shared.canOpenURL(u) {
+        } else {
+            ac.addAction(UIAlertAction(title: "暂停", style: .default) { [weak self] _ in
+                DownloadManager.shared.pause(id: rec.id); self?.reloadList()
+            })
+        }
+        ac.addAction(UIAlertAction(title: "全部暂停", style: .default) { [weak self] _ in
+            DownloadManager.shared.pauseAll(); self?.reloadList()
+        })
+        ac.addAction(UIAlertAction(title: "全部继续", style: .default) { [weak self] _ in
+            DownloadManager.shared.resumeAll(); self?.reloadList()
+        })
+        ac.addAction(UIAlertAction(title: "取消任务", style: .destructive) { [weak self] _ in
+            DownloadManager.shared.cancel(id: rec.id); self?.reloadList()
+        })
+        ac.addAction(UIAlertAction(title: "删除记录", style: .destructive) { [weak self] _ in
+            DownloadManager.shared.delete(rec); self?.reloadList()
+        })
+        ac.addAction(UIAlertAction(title: "关闭", style: .cancel))
+        ac.popoverPresentationController?.sourceView = tableView
+        ac.popoverPresentationController?.sourceRect = source
+        present(ac, animated: true)
+    }
+
+    private func showCompletedActions(_ rec: DownloadRecord, source: CGRect) {
+        let ac = UIAlertController(title: rec.filename, message: rec.url, preferredStyle: .actionSheet)
+        if let kind = rec.kind {
+            ac.addAction(UIAlertAction(title: "复制链接", style: .default) { _ in
+                UIPasteboard.general.string = rec.url; showMessage("已复制链接", from: self)
+            })
+            ac.addAction(UIAlertAction(title: "分享到外部下载器", style: .default) { [weak self] _ in
+                guard let self = self else { return }
+                if !rec.localPath.isEmpty, FileManager.default.fileExists(atPath: rec.localPath) {
+                    DownloadManager.share(fileURL: URL(fileURLWithPath: rec.localPath), from: self)
+                } else if let u = URL(string: rec.url), UIApplication.shared.canOpenURL(u) {
                     UIApplication.shared.open(u, options: [:], completionHandler: nil)
                 } else {
-                    showMessage("未安装支持 \(kind) 协议的应用，可分享链接或种子文件到其他下载器", from: self)
+                    showMessage("未安装支持 \(kind) 协议的应用，可复制链接或分享种子文件", from: self)
                 }
             })
-            ac.addAction(UIAlertAction(title: FileManager.default.fileExists(atPath: rec.localPath) ? "分享种子文件" : "分享链接", style: .default) { _ in
-                if FileManager.default.fileExists(atPath: rec.localPath) {
-                    DownloadManager.share(fileURL: URL(fileURLWithPath: rec.localPath), from: self)
-                } else {
-                    let ac2 = UIActivityViewController(activityItems: [rec.url], applicationActivities: nil)
-                    ac2.popoverPresentationController?.sourceView = self.view
-                    ac2.popoverPresentationController?.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.midY, width: 1, height: 1)
-                    self.present(ac2, animated: true)
-                }
+        } else if FileManager.default.fileExists(atPath: rec.localPath) {
+            ac.addAction(UIAlertAction(title: "预览 / 打开", style: .default) { [weak self] _ in
+                self?.navigationController?.pushViewController(FilePreviewViewController(fileURL: URL(fileURLWithPath: rec.localPath)), animated: true)
             })
-            ac.addAction(UIAlertAction(title: "删除记录", style: .destructive) { _ in
-                DownloadManager.shared.delete(rec)
-                self.reloadList()
+            ac.addAction(UIAlertAction(title: "分享 / 另存为", style: .default) { [weak self] _ in
+                guard let self = self else { return }
+                DownloadManager.share(fileURL: URL(fileURLWithPath: rec.localPath), from: self)
             })
-            ac.addAction(UIAlertAction(title: "取消", style: .cancel))
-            ac.popoverPresentationController?.sourceView = tableView
-            ac.popoverPresentationController?.sourceRect = tableView.rectForRow(at: indexPath)
-            present(ac, animated: true)
-            return
         }
-        guard FileManager.default.fileExists(atPath: rec.localPath) else {
-            showMessage("文件已不存在，可能已被清理", from: self)
-            return
-        }
-        DownloadManager.share(fileURL: URL(fileURLWithPath: rec.localPath), from: self)
+        ac.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+            DownloadManager.shared.delete(rec); self?.reloadList()
+        })
+        ac.addAction(UIAlertAction(title: "取消", style: .cancel))
+        ac.popoverPresentationController?.sourceView = tableView
+        ac.popoverPresentationController?.sourceRect = source
+        present(ac, animated: true)
     }
+
     override func tableView(_ tableView: UITableView,
                             trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        let s = sections[indexPath.section]
-        guard indexPath.row < s.records.count else { return nil }
-        let rec = s.records[indexPath.row]
+        let rec: DownloadRecord
+        if showingActive { rec = activeRecords[indexPath.row] }
+        else { rec = sections[indexPath.section].records[indexPath.row] }
         let del = UIContextualAction(style: .destructive, title: "删除") { [weak self] _, _, done in
             DownloadManager.shared.delete(rec)
             self?.reloadList()

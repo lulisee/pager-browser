@@ -23,14 +23,99 @@ struct LogEntry: Codable, Equatable {
     let source: String
 }
 
+enum DownloadStatus: String, Codable, CaseIterable {
+    case waiting, downloading, paused, completed, failed, canceled
+
+    var title: String {
+        switch self {
+        case .waiting: return "等待中"
+        case .downloading: return "下载中"
+        case .paused: return "已暂停"
+        case .completed: return "已完成"
+        case .failed: return "失败"
+        case .canceled: return "已取消"
+        }
+    }
+
+    var isActive: Bool { self == .waiting || self == .downloading || self == .paused }
+}
+
 struct DownloadRecord: Codable, Equatable {
+    var id: String
     let filename: String
     let url: String
     let mime: String
-    let size: Int64
+    var size: Int64
     let date: Date
-    let localPath: String
+    var localPath: String
     var kind: String? = nil   // 手动任务：magnet / ed2k / thunder / torrent；nil 表示普通下载
+    var status: DownloadStatus = .completed
+    var downloadedBytes: Int64 = 0
+    var progress: Double = 0
+    var errorMessage: String? = nil
+    var resumeData: Data? = nil
+    var userAgent: String? = nil
+    var referer: String? = nil
+    var cookieHeader: String? = nil
+
+    init(id: String = UUID().uuidString,
+         filename: String,
+         url: String,
+         mime: String,
+         size: Int64,
+         date: Date,
+         localPath: String,
+         kind: String? = nil,
+         status: DownloadStatus = .completed,
+         downloadedBytes: Int64 = 0,
+         progress: Double = 0,
+         errorMessage: String? = nil,
+         resumeData: Data? = nil,
+         userAgent: String? = nil,
+         referer: String? = nil,
+         cookieHeader: String? = nil) {
+        self.id = id
+        self.filename = filename
+        self.url = url
+        self.mime = mime
+        self.size = size
+        self.date = date
+        self.localPath = localPath
+        self.kind = kind
+        self.status = status
+        self.downloadedBytes = downloadedBytes
+        self.progress = progress
+        self.errorMessage = errorMessage
+        self.resumeData = resumeData
+        self.userAgent = userAgent
+        self.referer = referer
+        self.cookieHeader = cookieHeader
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, filename, url, mime, size, date, localPath, kind, status,
+             downloadedBytes, progress, errorMessage, resumeData, userAgent, referer, cookieHeader
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        filename = try c.decode(String.self, forKey: .filename)
+        url = try c.decode(String.self, forKey: .url)
+        mime = try c.decodeIfPresent(String.self, forKey: .mime) ?? ""
+        size = try c.decodeIfPresent(Int64.self, forKey: .size) ?? 0
+        date = try c.decodeIfPresent(Date.self, forKey: .date) ?? Date()
+        localPath = try c.decodeIfPresent(String.self, forKey: .localPath) ?? ""
+        kind = try c.decodeIfPresent(String.self, forKey: .kind)
+        status = try c.decodeIfPresent(DownloadStatus.self, forKey: .status) ?? .completed
+        downloadedBytes = try c.decodeIfPresent(Int64.self, forKey: .downloadedBytes) ?? 0
+        progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? (status == .completed ? 1 : 0)
+        errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
+        resumeData = try c.decodeIfPresent(Data.self, forKey: .resumeData)
+        userAgent = try c.decodeIfPresent(String.self, forKey: .userAgent)
+        referer = try c.decodeIfPresent(String.self, forKey: .referer)
+        cookieHeader = try c.decodeIfPresent(String.self, forKey: .cookieHeader)
+    }
 }
 
 struct UserScript: Codable, Equatable {

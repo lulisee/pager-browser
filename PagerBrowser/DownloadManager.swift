@@ -1,141 +1,303 @@
 import Foundation
 import UIKit
 
-final class DownloadManager {
+/// ALook 风格内部下载器：任务持久化、后台下载、进度、暂停/继续、重试与文件管理。
+final class DownloadManager: NSObject, URLSessionDownloadDelegate {
     static let shared = DownloadManager()
 
     private let fm = FileManager.default
-    private let lock = NSLock()
+    private let lock = NSRecursiveLock()
     let dir: URL
     private let indexURL: URL
     private var records: [DownloadRecord] = []
+    private var tasks: [String: URLSessionDownloadTask] = [:]
+    private var completions: [String: (Result<URL, PagerError>) -> Void] = [:]
+    private var session: URLSession!
 
     private static let defaultUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 15_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.2 Mobile/15E148 Safari/604.1"
+    private static let sessionIdentifier = "com.pager.browser.downloads"
 
-    init() {
+    private override init() {
         let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
         dir = docs.appendingPathComponent("Downloads", isDirectory: true)
         indexURL = dir.appendingPathComponent("records.json")
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        super.init()
         load()
+        let config = URLSessionConfiguration.background(withIdentifier: Self.sessionIdentifier)
+        config.isDiscretionary = false
+        config.sessionSendsLaunchEvents = true
+        config.waitsForConnectivity = true
+        session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }
+
+    deinit { session?.invalidateAndCancel() }
 
     var all: [DownloadRecord] {
         lock.lock(); defer { lock.unlock() }
         return records
     }
 
+    var active: [DownloadRecord] {
+        all.filter { $0.status.isActive }
+    }
+
+    var completed: [DownloadRecord] {
+        all.filter { $0.status == .completed }
+    }
+
+    func record(id: String) -> DownloadRecord? {
+        all.first { $0.id == id }
+    }
+
     private func load() {
         guard let data = try? Data(contentsOf: indexURL),
               let list = try? JSONDecoder().decode([DownloadRecord].self, from: data) else { return }
-        lock.lock(); records = list; lock.unlock()
+        records = list.map { item in
+            var item = item
+            // App 被系统挂起或终止后，旧任务无法自动恢复句柄，统一降级为暂停，用户可继续/重试。
+            if item.status == .downloading || item.status == .waiting { item.status = .paused }
+            return item
+        }
     }
 
-    /// 必须在持锁状态下调用
     private func saveLocked() {
         let snapshot = records
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         try? data.write(to: indexURL, options: .atomic)
     }
 
-    /// 在任意线程记录一条下载并在主线程发出通知
-    private func record(filename: String, url: String, mime: String, size: Int64, path: String, kind: String? = nil) {
-        DispatchQueue.main.async {
-            let rec = DownloadRecord(filename: filename, url: url, mime: mime,
-                                     size: size, date: Date(), localPath: path, kind: kind)
-            self.lock.lock()
-            self.records.insert(rec, at: 0)
-            if self.records.count > 200 { self.records = Array(self.records.prefix(200)) }
-            self.saveLocked()
-            self.lock.unlock()
-            NotificationCenter.default.post(name: .pagerDownloadFinished, object: rec)
-        }
+    private func notifyChanged() {
+        DispatchQueue.main.async { NotificationCenter.default.post(name: .pagerDownloadsChanged, object: nil) }
     }
 
-    /// 手动添加的非直链任务（磁力 / 电驴 / 迅雷链接），只保存条目，不落文件
+    private func update(id: String, _ mutate: (inout DownloadRecord) -> Void) {
+        lock.lock()
+        guard let idx = records.firstIndex(where: { $0.id == id }) else { lock.unlock(); return }
+        mutate(&records[idx])
+        saveLocked()
+        lock.unlock()
+        notifyChanged()
+    }
+
+    // MARK: - 创建任务
+
+    @discardableResult
+    func enqueue(url: URL,
+                 suggestedName: String? = nil,
+                 mime: String = "",
+                 cookieHeader: String? = nil,
+                 userAgent: String? = nil,
+                 referer: String? = nil) -> String {
+        let suggested = suggestedName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = Self.safeFilename((suggested?.isEmpty == false) ? suggested! : (url.lastPathComponent.isEmpty ? "download.bin" : url.lastPathComponent))
+        let rec = DownloadRecord(filename: name,
+                                 url: url.absoluteString,
+                                 mime: mime,
+                                 size: 0,
+                                 date: Date(),
+                                 localPath: "",
+                                 status: .waiting,
+                                 userAgent: userAgent,
+                                 referer: referer,
+                                 cookieHeader: cookieHeader)
+        lock.lock()
+        records.insert(rec, at: 0)
+        if records.count > 500 { records = Array(records.prefix(500)) }
+        saveLocked()
+        lock.unlock()
+        notifyChanged()
+        start(id: rec.id)
+        return rec.id
+    }
+
+    /// 兼容现有调用方：内部创建任务，完成或失败后回调。
+    func download(url: URL,
+                  suggestedName: String? = nil,
+                  mime: String = "",
+                  cookieHeader: String? = nil,
+                  userAgent: String? = nil,
+                  referer: String? = nil,
+                  completion: ((Result<URL, PagerError>) -> Void)? = nil) {
+        let id = enqueue(url: url, suggestedName: suggestedName, mime: mime,
+                         cookieHeader: cookieHeader, userAgent: userAgent, referer: referer)
+        if let completion = completion { completions[id] = completion }
+    }
+
     func recordManual(kind: String, filename: String, url: String, localPath: String = "") {
-        record(filename: filename, url: url, mime: "", size: 0, path: localPath, kind: kind)
+        let rec = DownloadRecord(filename: filename, url: url, mime: "", size: 0,
+                                 date: Date(), localPath: localPath, kind: kind,
+                                 status: .completed)
+        lock.lock()
+        records.insert(rec, at: 0)
+        saveLocked()
+        lock.unlock()
+        notifyChanged()
+        DispatchQueue.main.async { NotificationCenter.default.post(name: .pagerDownloadFinished, object: rec) }
     }
 
-    static func safeName(_ name: String) -> String { safeFilename(name) }
+    // MARK: - 任务控制
 
-    func download(url: URL, suggestedName: String? = nil, mime: String = "",
-                  cookieHeader: String? = nil, userAgent: String? = nil,
-                  referer: String? = nil, completion: ((Result<URL, PagerError>) -> Void)? = nil) {
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 60
-        let ua = (userAgent?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-            ? userAgent! : Self.defaultUA
-        req.setValue(ua, forHTTPHeaderField: "User-Agent")
-        if let referer = referer, !referer.isEmpty {
-            req.setValue(referer, forHTTPHeaderField: "Referer")
+    func start(id: String) {
+        lock.lock()
+        guard let idx = records.firstIndex(where: { $0.id == id }), records[idx].kind == nil,
+              let url = URL(string: records[idx].url), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
+            lock.unlock(); return
         }
-        if let cookieHeader = cookieHeader, !cookieHeader.isEmpty {
-            req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+        let rec = records[idx]
+        lock.unlock()
+
+        let task: URLSessionDownloadTask
+        if let data = rec.resumeData, !data.isEmpty {
+            task = session.downloadTask(withResumeData: data)
+        } else {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 60
+            let ua = rec.userAgent?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? rec.userAgent! : Self.defaultUA
+            req.setValue(ua, forHTTPHeaderField: "User-Agent")
+            if let referer = rec.referer, !referer.isEmpty { req.setValue(referer, forHTTPHeaderField: "Referer") }
+            if let cookie = rec.cookieHeader, !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+            task = session.downloadTask(with: req)
         }
-        let task = URLSession.shared.downloadTask(with: req) { [weak self] tmpURL, response, error in
-            let done: (Result<URL, PagerError>) -> Void = { result in
-                DispatchQueue.main.async { completion?(result) }
-            }
-            guard let self = self else { return }
-            if let error = error {
-                AppSettings.shared.addLog("下载失败：\(error.localizedDescription)", source: "Download")
-                done(.failure(PagerError(error.localizedDescription)))
-                return
-            }
-            let http = response as? HTTPURLResponse
-            if let code = http?.statusCode, !(200...299).contains(code) {
-                if let tmpURL = tmpURL { try? self.fm.removeItem(at: tmpURL) }
-                AppSettings.shared.addLog("下载失败：HTTP \(code)", source: "Download")
-                done(.failure(PagerError("服务器返回 HTTP \(code)")))
-                return
-            }
-            guard let tmpURL = tmpURL else {
-                done(.failure(PagerError("下载内容为空")))
-                return
-            }
-            // 前端 <a download> 给的名字可能没扩展名，服务器 Content-Disposition 里有时优先用服务器的
-            let serverName = Self.serverFilename(from: response)
-            let trimmedSuggested = suggestedName?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let rawName: String
-            if let sug = trimmedSuggested, !sug.isEmpty {
-                if (sug as NSString).pathExtension.isEmpty, let srv = serverName {
-                    rawName = srv
-                } else {
-                    rawName = sug
-                }
-            } else if let srv = serverName {
-                rawName = srv
-            } else {
-                rawName = url.lastPathComponent.isEmpty ? "download.bin" : url.lastPathComponent
-            }
-            do {
-                let safe = Self.safeFilename(rawName)
-                // 同名文件不覆盖旧文件：在锁内挑选唯一文件名并完成移动，避免并发下载撞名
-                self.lock.lock()
-                let dest = Self.uniqueDestination(for: safe, in: self.dir, fm: self.fm)
-                let moved: Error?
-                do {
-                    try self.fm.moveItem(at: tmpURL, to: dest)
-                    moved = nil
-                } catch {
-                    moved = error
-                }
-                self.lock.unlock()
-                if let error = moved { throw error }
-                let attrs = try? self.fm.attributesOfItem(atPath: dest.path)
-                let size = ((attrs?[.size] as? NSNumber)?.int64Value) ?? 0
-                self.record(filename: dest.lastPathComponent, url: url.absoluteString,
-                            mime: http?.mimeType ?? mime, size: size, path: dest.path)
-                done(.success(dest))
-            } catch {
-                try? self.fm.removeItem(at: tmpURL)
-                AppSettings.shared.addLog("保存失败：\(error.localizedDescription)", source: "Download")
-                done(.failure(PagerError(error.localizedDescription)))
-            }
-        }
+        task.taskDescription = id
+        lock.lock(); tasks[id] = task; lock.unlock()
+        update(id: { $0.status = .downloading; $0.errorMessage = nil })
         task.resume()
+        AppSettings.shared.addLog("开始下载：\(rec.filename)", source: "Download")
     }
+
+    func pause(id: String) {
+        lock.lock()
+        guard let task = tasks[id], let idx = records.firstIndex(where: { $0.id == id }) else { lock.unlock(); return }
+        records[idx].status = .paused
+        records[idx].resumeData = nil
+        saveLocked()
+        lock.unlock()
+        task.cancel(byProducingResumeData: { [weak self] data in
+            guard let self = self, let data = data, !data.isEmpty else { return }
+            self.update(id: { $0.resumeData = data; $0.status = .paused })
+        })
+        notifyChanged()
+    }
+
+    func resume(id: String) { start(id: id) }
+
+    func retry(id: String) {
+        lock.lock()
+        guard let idx = records.firstIndex(where: { $0.id == id }) else { lock.unlock(); return }
+        records[idx].status = .waiting
+        records[idx].downloadedBytes = 0
+        records[idx].progress = 0
+        records[idx].errorMessage = nil
+        records[idx].resumeData = nil
+        saveLocked()
+        lock.unlock()
+        start(id: id)
+    }
+
+    func cancel(id: String) {
+        lock.lock()
+        tasks[id]?.cancel()
+        tasks[id] = nil
+        if let idx = records.firstIndex(where: { $0.id == id }) {
+            records[idx].status = .canceled
+            records[idx].resumeData = nil
+            saveLocked()
+        }
+        lock.unlock()
+        notifyChanged()
+    }
+
+    func pauseAll() { active.forEach { if $0.status != .paused { pause(id: $0.id) } } }
+    func resumeAll() { active.forEach { if $0.status == .paused { resume(id: $0.id) } } }
+
+    // MARK: - URLSessionDownloadDelegate
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        guard let id = downloadTask.taskDescription else { return }
+        let expected = max(0, totalBytesExpectedToWrite)
+        let progress = expected > 0 ? min(1.0, Double(totalBytesWritten) / Double(expected)) : 0
+        update(id: {
+            $0.downloadedBytes = totalBytesWritten
+            $0.size = expected
+            $0.progress = progress
+            $0.status = .downloading
+        })
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        guard let id = downloadTask.taskDescription else { return }
+        lock.lock(); tasks[id] = nil; lock.unlock()
+        let rec = record(id: id)
+        let serverName = Self.serverFilename(from: downloadTask.response)
+        let trimmedSuggested = rec?.filename.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawName: String
+        if !trimmedSuggested.isEmpty, (trimmedSuggested as NSString).pathExtension.isEmpty, let serverName = serverName {
+            rawName = serverName
+        } else {
+            rawName = trimmedSuggested.isEmpty ? location.lastPathComponent : trimmedSuggested
+        }
+        do {
+            let safe = Self.safeFilename(rawName)
+            lock.lock()
+            let dest = Self.uniqueDestination(for: safe, in: dir, fm: fm)
+            try fm.moveItem(at: location, to: dest)
+            let attrs = try? fm.attributesOfItem(atPath: dest.path)
+            let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            if let idx = records.firstIndex(where: { $0.id == id }) {
+                records[idx].localPath = dest.path
+                records[idx].filename = dest.lastPathComponent
+                records[idx].size = size
+                records[idx].status = .completed
+                records[idx].progress = 1
+                records[idx].downloadedBytes = size
+                records[idx].errorMessage = nil
+                records[idx].resumeData = nil
+            }
+            saveLocked()
+            lock.unlock()
+            AppSettings.shared.addLog("下载完成：\(dest.lastPathComponent)", source: "Download")
+            notifyChanged()
+            let done = record(id: id) ?? rec
+            if let done = done { DispatchQueue.main.async { NotificationCenter.default.post(name: .pagerDownloadFinished, object: done) } }
+            let completion = completions.removeValue(forKey: id)
+            DispatchQueue.main.async { completion?(.success(dest)) }
+        } catch {
+            try? fm.removeItem(at: location)
+            finishFailure(id: id, message: error.localizedDescription)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let id = task.taskDescription else { return }
+        lock.lock(); tasks[id] = nil; lock.unlock()
+        guard let error = error else { return }
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled {
+            // 暂停/取消已由控制方法写入状态，这里不覆盖。
+            return
+        }
+        let resumeData = ns.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
+        finishFailure(id: id, message: error.localizedDescription, resumeData: resumeData)
+    }
+
+    private func finishFailure(id: String, message: String, resumeData: Data? = nil) {
+        update(id: {
+            $0.status = .failed
+            $0.errorMessage = message
+            $0.resumeData = resumeData
+        })
+        AppSettings.shared.addLog("下载失败：\(message)", source: "Download")
+        let completion = completions.removeValue(forKey: id)
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .pagerDownloadFailed, object: message)
+            completion?(.failure(PagerError(message)))
+        }
+    }
+
+    // MARK: - 文件与 Blob
 
     func saveBlob(base64: String, name: String, mime: String) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -147,33 +309,32 @@ final class DownloadManager {
             let safe = Self.safeFilename(name)
             self.lock.lock()
             let dest = Self.uniqueDestination(for: safe, in: self.dir, fm: self.fm)
-            var failed: Error?
-            do {
-                try data.write(to: dest, options: .atomic)
-            } catch {
-                failed = error
-            }
-            self.lock.unlock()
-            if let error = failed {
+            do { try data.write(to: dest, options: .atomic) }
+            catch {
+                self.lock.unlock()
                 AppSettings.shared.addLog("保存 Blob 失败：\(error.localizedDescription)", source: "Download")
                 return
             }
-            self.record(filename: dest.lastPathComponent, url: "blob:", mime: mime,
-                        size: Int64(data.count), path: dest.path)
+            let rec = DownloadRecord(filename: dest.lastPathComponent, url: "blob:", mime: mime,
+                                     size: Int64(data.count), date: Date(), localPath: dest.path,
+                                     status: .completed, downloadedBytes: Int64(data.count), progress: 1)
+            self.records.insert(rec, at: 0)
+            self.saveLocked()
+            self.lock.unlock()
+            self.notifyChanged()
+            DispatchQueue.main.async { NotificationCenter.default.post(name: .pagerDownloadFinished, object: rec) }
         }
     }
 
     func delete(_ record: DownloadRecord) {
         lock.lock()
-        if let idx = records.firstIndex(where: { $0.localPath == record.localPath }) {
-            records.remove(at: idx)
-        }
-        let stillReferenced = records.contains { $0.localPath == record.localPath }
-        if !stillReferenced && !record.localPath.isEmpty {
-            try? fm.removeItem(atPath: record.localPath)
-        }
+        if record.status.isActive { tasks[record.id]?.cancel(); tasks[record.id] = nil }
+        records.removeAll { $0.id == record.id }
+        let stillReferenced = records.contains { !$0.localPath.isEmpty && $0.localPath == record.localPath }
+        if !stillReferenced && !record.localPath.isEmpty { try? fm.removeItem(atPath: record.localPath) }
         saveLocked()
         lock.unlock()
+        notifyChanged()
     }
 
     static func share(fileURL: URL, from: UIViewController) {
@@ -185,7 +346,8 @@ final class DownloadManager {
         from.present(vc, animated: true)
     }
 
-    /// 子框架嗅探：只认明确的附件 / 文档 / 压缩包 / 安装包；图片、音视频等内联资源不当作下载，避免误伤页面内容
+    // MARK: - 下载类型判断
+
     static func isSubframeDownload(mime: String, ext: String) -> Bool {
         let lower = mime.lowercased()
         if lower.isEmpty { return documentExtensions.contains(ext.lowercased()) }
@@ -220,12 +382,9 @@ final class DownloadManager {
         "apk", "ipa", "dmg", "exe", "bin", "msi", "pkg", "deb", "rpm"
     ]
 
-    /// 主框架是否应直接当作文件下载（视频/音频/图片仍交给 WebView 内联展示）
     static func isMainFrameDownload(mime: String, ext: String) -> Bool {
         let lower = mime.lowercased()
-        if lower.hasPrefix("image/") || lower.hasPrefix("video/") || lower.hasPrefix("audio/") {
-            return false
-        }
+        if lower.hasPrefix("image/") || lower.hasPrefix("video/") || lower.hasPrefix("audio/") { return false }
         if lower.hasPrefix("text/") || lower.hasPrefix("application/xhtml") { return false }
         if lower.isEmpty { return documentExtensions.contains(ext.lowercased()) }
         if lower.hasPrefix("application/pdf") || lower == "application/octet-stream" ||
@@ -236,11 +395,11 @@ final class DownloadManager {
             lower.hasPrefix("application/msword") ||
             lower.hasPrefix("application/vnd.openxmlformats") ||
             lower.hasPrefix("application/vnd.ms-") ||
-            lower.hasPrefix("application/vnd.oasis") {
-            return true
-        }
+            lower.hasPrefix("application/vnd.oasis") { return true }
         return documentExtensions.contains(ext.lowercased())
     }
+
+    // MARK: - 文件名工具
 
     private static func uniqueDestination(for safeName: String, in dir: URL, fm: FileManager) -> URL {
         let ns = safeName as NSString
@@ -255,35 +414,33 @@ final class DownloadManager {
         return dir.appendingPathComponent(candidate)
     }
 
-    /// 解析服务器 Content-Disposition 里的文件名，没有则返回 nil
     private static func serverFilename(from response: URLResponse?) -> String? {
-        if let http = response as? HTTPURLResponse,
-           let disp = http.value(forHTTPHeaderField: "Content-Disposition") {
-            // 优先处理 RFC 5987 的 filename*=UTF-8''
-            if let starRange = disp.range(of: "filename*=") {
-                var raw = String(disp[starRange.upperBound...])
-                if let semi = raw.firstIndex(of: ";") { raw = String(raw[..<semi]) }
-                raw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let quote = raw.range(of: "''") { raw = String(raw[quote.upperBound...]) }
-                if let decoded = raw.removingPercentEncoding, !decoded.isEmpty { return decoded }
-            }
-            if let range = disp.range(of: "filename=") {
-                var name = String(disp[range.upperBound...])
-                if let semi = name.firstIndex(of: ";") { name = String(name[..<semi]) }
-                name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                name = name.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-                if !name.isEmpty { return name }
-            }
+        guard let http = response as? HTTPURLResponse,
+              let disp = http.value(forHTTPHeaderField: "Content-Disposition") else { return nil }
+        if let starRange = disp.range(of: "filename*=") {
+            var raw = String(disp[starRange.upperBound...])
+            if let semi = raw.firstIndex(of: ";") { raw = String(raw[..<semi]) }
+            raw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let quote = raw.range(of: "''") { raw = String(raw[quote.upperBound...]) }
+            if let decoded = raw.removingPercentEncoding, !decoded.isEmpty { return decoded }
+        }
+        if let range = disp.range(of: "filename=") {
+            var name = String(disp[range.upperBound...])
+            if let semi = name.firstIndex(of: ";") { name = String(name[..<semi]) }
+            name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            name = name.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            if !name.isEmpty { return name }
         }
         return nil
     }
+
+    static func safeName(_ name: String) -> String { safeFilename(name) }
 
     private static func safeFilename(_ name: String) -> String {
         let invalid = CharacterSet(charactersIn: "/\\:?*\"<>|\n\r\t\u{0000}")
         var clean = name.components(separatedBy: invalid).joined(separator: "_")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if clean.isEmpty || clean == "." || clean == ".." { clean = "download.bin" }
-        // 文件名过长会导致文件系统写入失败，保留扩展名截断主名
         let ns = clean as NSString
         let ext = ns.pathExtension
         let base = ns.deletingPathExtension

@@ -34,6 +34,13 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
     private var lastGestureAt: TimeInterval = 0
     private var lastUAKey: String = ""
 
+    private let findBar = UIView()
+    private let findField = UITextField()
+    private let findCountLabel = UILabel()
+    private var findKeyword: String = ""
+    private var findTotal: Int = 0
+    private var findCurrent: Int = 0
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
@@ -147,12 +154,12 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         searchRow.addArrangedSubview(addressField)
         searchRow.addArrangedSubview(refreshBtn)
 
-        // 工具条：点选屏蔽、分享、标签、菜单（前进/后退用系统手势，首页与页内查找在菜单里）
+        // 工具条：点选屏蔽、分享、首页（正中间）、标签、菜单（前进/后退用系统手势）
         toolbar.axis = .horizontal
-        toolbar.distribution = .equalSpacing
+        toolbar.distribution = .fill
         toolbar.alignment = .center
         toolbar.isLayoutMarginsRelativeArrangement = true
-        toolbar.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 28, bottom: 0, trailing: 28)
+        toolbar.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20)
         func toolButton(_ title: String, _ action: Selector) -> UIButton {
             let b = UIButton(type: .system)
             b.setTitle(title, for: .normal)
@@ -163,6 +170,12 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         }
         let picker = toolButton("⊘", #selector(togglePicker))
         let share = toolButton("↗", #selector(sharePage))
+        let home = UIButton(type: .system)
+        let cfg = UIImage.SymbolConfiguration(pointSize: 25, weight: .medium)
+        home.setImage(UIImage(systemName: "house.fill", withConfiguration: cfg), for: .normal)
+        home.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        home.addTarget(self, action: #selector(goHome), for: .touchUpInside)
+        home.accessibilityLabel = "首页"
         tabButton.setTitle("标签 1", for: .normal)
         tabButton.titleLabel?.font = .systemFont(ofSize: 17, weight: .medium)
         tabButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
@@ -171,7 +184,13 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         menuButton.titleLabel?.font = .systemFont(ofSize: 28)
         menuButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
         menuButton.addTarget(self, action: #selector(openMenu), for: .touchUpInside)
-        [picker, share, tabButton, menuButton].forEach { toolbar.addArrangedSubview($0) }
+        // 两个等宽弹性占位使首页图标精确位于工具条正中
+        func spacer() -> UIView {
+            let v = UIView()
+            v.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+            return v
+        }
+        [picker, share, spacer(), home, spacer(), tabButton, menuButton].forEach { toolbar.addArrangedSubview($0) }
 
         progressBar.trackTintColor = .clear
         progressBar.progressTintColor = UIColor(red: 0.08, green: 0.35, blue: 0.68, alpha: 1)
@@ -234,6 +253,132 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         let heightHint = webContainer.heightAnchor.constraint(equalTo: view.heightAnchor, constant: -210)
         heightHint.priority = UILayoutPriority(250)
         heightHint.isActive = true
+        buildFindBar()
+    }
+
+    // MARK: - 页内查找栏（上一条 / 下一条 / 无结果提示）
+
+    private func buildFindBar() {
+        findBar.translatesAutoresizingMaskIntoConstraints = false
+        findBar.isHidden = true
+        findBar.backgroundColor = UIColor(red: 0.96, green: 0.97, blue: 0.99, alpha: 0.98)
+        findBar.layer.shadowColor = UIColor.black.cgColor
+        findBar.layer.shadowOpacity = 0.14
+        findBar.layer.shadowRadius = 6
+        findBar.layer.shadowOffset = CGSize(width: 0, height: 2)
+        view.addSubview(findBar)
+
+        findField.placeholder = "查找网页内容"
+        findField.font = .systemFont(ofSize: 15)
+        findField.autocapitalizationType = .none
+        findField.autocorrectionType = .no
+        findField.returnKeyType = .next
+        findField.clearButtonMode = .whileEditing
+        findField.backgroundColor = .systemBackground
+        findField.layer.cornerRadius = 8
+        findField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 8, height: 1))
+        findField.leftViewMode = .always
+        findField.delegate = self
+        findField.addTarget(self, action: #selector(findTextChanged), for: .editingChanged)
+
+        findCountLabel.font = .systemFont(ofSize: 12)
+        findCountLabel.textColor = .secondaryLabel
+        findCountLabel.textAlignment = .center
+        findCountLabel.text = "0/0"
+
+        func findButton(_ title: String, _ action: Selector) -> UIButton {
+            let b = UIButton(type: .system)
+            b.setTitle(title, for: .normal)
+            b.titleLabel?.font = .systemFont(ofSize: 20, weight: .medium)
+            b.widthAnchor.constraint(equalToConstant: 36).isActive = true
+            b.heightAnchor.constraint(equalToConstant: 40).isActive = true
+            b.addTarget(self, action: action, for: .touchUpInside)
+            return b
+        }
+        let prev = findButton("↑", #selector(findPrev))
+        let next = findButton("↓", #selector(findNext))
+        let close = findButton("✕", #selector(closeFindBar))
+        let row = UIStackView(arrangedSubviews: [findField, findCountLabel, prev, next, close])
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 4
+        row.isLayoutMarginsRelativeArrangement = true
+        row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 8)
+        findBar.addSubview(row)
+        NSLayoutConstraint.activate([
+            findBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            findBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            findBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            findBar.heightAnchor.constraint(equalToConstant: 54),
+            row.leadingAnchor.constraint(equalTo: findBar.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: findBar.trailingAnchor),
+            row.topAnchor.constraint(equalTo: findBar.topAnchor),
+            row.bottomAnchor.constraint(equalTo: findBar.bottomAnchor),
+            findCountLabel.widthAnchor.constraint(equalToConstant: 52)
+        ])
+    }
+
+    @objc private func openFindBar() {
+        findBar.isHidden = false
+        findField.text = findKeyword
+        updateFindCount()
+        // 从 actionSheet 点进来时等收起动画结束再拾取焦点，避免键盘被系统吞掉
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self = self, !self.findBar.isHidden else { return }
+            self.findField.becomeFirstResponder()
+        }
+    }
+
+    @objc private func closeFindBar() {
+        current?.clearFind()
+        findBar.isHidden = true
+        findField.resignFirstResponder()
+        findKeyword = ""
+        findTotal = 0
+        findCurrent = 0
+        updateFindCount()
+    }
+
+    private func updateFindCount() {
+        findCountLabel.text = findTotal == 0 ? "0/0" : "\(findCurrent)/\(findTotal)"
+    }
+
+    @objc private func findTextChanged() {
+        let q = findField.text ?? ""
+        findKeyword = q
+        guard let tab = current else { return }
+        if q.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            tab.clearFind()
+            findTotal = 0; findCurrent = 0
+            updateFindCount()
+            return
+        }
+        tab.findInPage(q) { [weak self] total, cur in
+            guard let self = self else { return }
+            self.findTotal = total
+            self.findCurrent = cur
+            self.updateFindCount()
+            if total == 0 { self.showToast("无结果") }
+        }
+    }
+
+    @objc private func findPrev() { findStep(-1) }
+    @objc private func findNext() { findStep(1) }
+
+    private func findStep(_ delta: Int) {
+        guard let tab = current else { return }
+        findField.resignFirstResponder()
+        tab.findStep(delta) { [weak self] total, cur in
+            guard let self = self else { return }
+            self.findTotal = total
+            if cur <= 0 {
+                self.showToast("无结果")
+                return
+            }
+            self.findCurrent = cur
+            self.updateFindCount()
+        }
     }
 
     /// 根据设置把「搜索框 + 工具条」放到顶部或底部，不重载网页
@@ -316,6 +461,7 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
 
     func switchTo(_ index: Int) {
         guard tabs.indices.contains(index) else { return }
+        if !findBar.isHidden { closeFindBar() }
         current?.stopPicker()
         // 清空容器里所有旧 webView，避免关闭其他标签/切换时残留下层幽灵视图
         webContainer.subviews.forEach { $0.removeFromSuperview() }
@@ -405,12 +551,8 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
     @objc func openMenu() {
         let ac = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
         ac.addAction(UIAlertAction(title: "工具箱", style: .default) { [weak self] _ in self?.openToolbox() })
-        ac.addAction(UIAlertAction(title: "回到首页", style: .default) { [weak self] _ in
-            self?.goHome()
-        })
         ac.addAction(UIAlertAction(title: "页内查找", style: .default) { [weak self] _ in
-            guard let self = self else { return }
-            presentAfterDismiss(from: self) { self.findInPage() }
+            self?.openFindBar()
         })
         let mode = AppSettings.shared.desktopMode ? "切换到手机版" : "切换到电脑版（可翻页）"
         ac.addAction(UIAlertAction(title: mode, style: .default) { [weak self] _ in
@@ -591,6 +733,11 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
     // MARK: - UITextFieldDelegate
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        if textField === findField {
+            textField.resignFirstResponder()
+            findNext()
+            return true
+        }
         guard let raw = textField.text?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             textField.resignFirstResponder(); return true
         }

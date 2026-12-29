@@ -53,9 +53,11 @@ final class DownloadManager {
     }
 
     /// 手动添加的非直链任务（磁力 / 电驴 / 迅雷链接），只保存条目，不落文件
-    func recordManual(kind: String, filename: String, url: String) {
-        record(filename: filename, url: url, mime: "", size: 0, path: "", kind: kind)
+    func recordManual(kind: String, filename: String, url: String, localPath: String = "") {
+        record(filename: filename, url: url, mime: "", size: 0, path: localPath, kind: kind)
     }
+
+    static func safeName(_ name: String) -> String { safeFilename(name) }
 
     func download(url: URL, suggestedName: String? = nil, mime: String = "",
                   cookieHeader: String? = nil, userAgent: String? = nil,

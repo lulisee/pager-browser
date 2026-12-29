@@ -311,9 +311,14 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.evaluateJavaScript(JSAssets.tokenScanJS, completionHandler: nil)
     }
 
-    func findInPage(_ keyword: String) {
+    /// 页内查找：高亮全部匹配并定位第一条，返回 (命中总数, 当前序号从 1 起)
+    func findInPage(_ keyword: String, completion: ((Int, Int) -> Void)? = nil) {
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else {
+            clearFind()
+            completion?(0, 0)
+            return
+        }
         let escaped = trimmed
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "'", with: "\\'")
@@ -328,7 +333,7 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
           });
           document.normalize();
           var q = '@@KEY@@';
-          if(!q) return 0;
+          if(!q || !document.body) return {total:0, current:-1};
           var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
           var nodes = [], n;
           while(n = walker.nextNode()){
@@ -351,15 +356,57 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
             if(text) frag.appendChild(document.createTextNode(text));
             node.parentNode.replaceChild(frag, node);
           });
-          var first = document.querySelector('mark.pager-find');
-          if(first) first.scrollIntoView({block:'center'});
-          return count;
+          function focus(i){
+            var ms = document.querySelectorAll('mark.pager-find');
+            for(var k=0;k<ms.length;k++){
+              ms[k].classList.remove('pager-find-current');
+              ms[k].style.cssText = 'background:#ffe58f;color:#000;border-radius:2px;';
+            }
+            if(i < 0 || i >= ms.length) return false;
+            ms[i].classList.add('pager-find-current');
+            ms[i].style.cssText = 'background:#ff9f43;color:#000;outline:2px solid #d35400;border-radius:2px;';
+            ms[i].scrollIntoView({block:'center'});
+            return true;
+          }
+          window.__pagerFindFocus = focus;
+          if(count > 0) focus(0);
+          return {total:count, current:count > 0 ? 0 : -1};
         })();
         """#.replacingOccurrences(of: "@@KEY@@", with: escaped)
-        webView.evaluateJavaScript(js) { result, _ in
-            if let n = result as? Int {
-                AppSettings.shared.addLog("页内查找 '\(keyword)' 命中 \(n) 处", source: "Find")
+        webView.evaluateJavaScript(js) { [weak self] result, _ in
+            guard let self = self else { return }
+            var total = 0, current = 0
+            if let d = result as? [String: Any] {
+                total = (d["total"] as? Int) ?? 0
+                current = max(0, ((d["current"] as? Int) ?? -1) + 1)
             }
+            AppSettings.shared.addLog("页内查找 '\(trimmed)' 命中 \(total) 处", source: "Find")
+            completion?(total, current)
+        }
+    }
+
+    /// 上一条 / 下一条：delta = -1 或 +1；无结果或已到边界时返回 current = -1
+    func findStep(_ delta: Int, completion: ((Int, Int) -> Void)? = nil) {
+        let js = """
+        (function(){
+          var ms = document.querySelectorAll('mark.pager-find');
+          var total = ms.length;
+          if(!total || typeof window.__pagerFindFocus !== 'function') return {total:total, current:-1};
+          var cur = -1;
+          for(var i=0;i<total;i++){ if(ms[i].classList.contains('pager-find-current')){ cur=i; break; } }
+          var next = cur + (\(delta));
+          if(next < 0 || next >= total) return {total:total, current:-1};
+          window.__pagerFindFocus(next);
+          return {total:total, current:next};
+        })();
+        """
+        webView.evaluateJavaScript(js) { result, _ in
+            var total = 0, current = -1
+            if let d = result as? [String: Any] {
+                total = (d["total"] as? Int) ?? 0
+                current = (d["current"] as? Int) ?? -1
+            }
+            completion?(total, current + 1)
         }
     }
 
@@ -367,6 +414,7 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.evaluateJavaScript(#"""
         document.querySelectorAll('mark.pager-find').forEach(function(m){ m.replaceWith(document.createTextNode(m.textContent)); });
         document.normalize();
+        window.__pagerFindFocus = null;
         """#, completionHandler: nil)
     }
 

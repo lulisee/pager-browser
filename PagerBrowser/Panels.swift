@@ -636,7 +636,17 @@ final class DownloadListViewController: UITableViewController {
                 if let u = URL(string: rec.url), UIApplication.shared.canOpenURL(u) {
                     UIApplication.shared.open(u, options: [:], completionHandler: nil)
                 } else {
-                    showMessage("未安装支持 \(kind) 协议的应用，请复制链接到其他下载器", from: self)
+                    showMessage("未安装支持 \(kind) 协议的应用，可分享链接或种子文件到其他下载器", from: self)
+                }
+            })
+            ac.addAction(UIAlertAction(title: FileManager.default.fileExists(atPath: rec.localPath) ? "分享种子文件" : "分享链接", style: .default) { _ in
+                if FileManager.default.fileExists(atPath: rec.localPath) {
+                    DownloadManager.share(fileURL: URL(fileURLWithPath: rec.localPath), from: self)
+                } else {
+                    let ac2 = UIActivityViewController(activityItems: [rec.url], applicationActivities: nil)
+                    ac2.popoverPresentationController?.sourceView = self.view
+                    ac2.popoverPresentationController?.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.midY, width: 1, height: 1)
+                    self.present(ac2, animated: true)
                 }
             })
             ac.addAction(UIAlertAction(title: "删除记录", style: .destructive) { _ in

@@ -33,7 +33,6 @@ enum UITheme {
 
     static func apply(_ controller: UIViewController) {
         controller.view.backgroundColor = background
-        controller.navigationController?.navigationBar.preferLargeTitles = false
     }
 }
 

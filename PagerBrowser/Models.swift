@@ -42,7 +42,7 @@ enum DownloadStatus: String, Codable, CaseIterable {
 
 struct DownloadRecord: Codable, Equatable {
     var id: String
-    let filename: String
+    var filename: String
     let url: String
     let mime: String
     var size: Int64

@@ -616,6 +616,7 @@ final class DownloadListViewController: UITableViewController {
         emptyLabel.textAlignment = .center
         emptyLabel.textColor = .secondaryLabel
         emptyLabel.font = .systemFont(ofSize: 14)
+        emptyLabel.text = "当前没有下载任务\n\n在网页里点击下载链接，或点右上角 ＋ 添加直链。"
 
         NotificationCenter.default.addObserver(self, selector: #selector(reloadList),
                                                name: .pagerDownloadsChanged, object: nil)

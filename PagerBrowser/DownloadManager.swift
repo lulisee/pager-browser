@@ -161,7 +161,7 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
         }
         task.taskDescription = id
         lock.lock(); tasks[id] = task; lock.unlock()
-        update(id: { $0.status = .downloading; $0.errorMessage = nil })
+        update(id: id, { $0.status = .downloading; $0.errorMessage = nil })
         task.resume()
         AppSettings.shared.addLog("开始下载：\(rec.filename)", source: "Download")
     }
@@ -175,7 +175,7 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
         lock.unlock()
         task.cancel(byProducingResumeData: { [weak self] data in
             guard let self = self, let data = data, !data.isEmpty else { return }
-            self.update(id: { $0.resumeData = data; $0.status = .paused })
+            self.update(id: id, { $0.resumeData = data; $0.status = .paused })
         })
         notifyChanged()
     }
@@ -218,7 +218,7 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
         guard let id = downloadTask.taskDescription else { return }
         let expected = max(0, totalBytesExpectedToWrite)
         let progress = expected > 0 ? min(1.0, Double(totalBytesWritten) / Double(expected)) : 0
-        update(id: {
+        update(id: id, {
             $0.downloadedBytes = totalBytesWritten
             $0.size = expected
             $0.progress = progress
@@ -284,7 +284,7 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
     }
 
     private func finishFailure(id: String, message: String, resumeData: Data? = nil) {
-        update(id: {
+        update(id: id, {
             $0.status = .failed
             $0.errorMessage = message
             $0.resumeData = resumeData

@@ -435,6 +435,34 @@ final class BrowserTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         """#, completionHandler: nil)
     }
 
+    /// ALook 阅读模式：优先提取 article/main/正文容器，失败时退回 body 文本。
+    func extractReaderContent(completion: @escaping (String, String) -> Void) {
+        let js = #"""
+        (function(){
+          var title = document.title || location.hostname || '网页阅读';
+          var selectors = ['article','main','.article-content','.post-content','.entry-content','#content','.content'];
+          var best = null, bestLen = 0;
+          selectors.forEach(function(sel){
+            document.querySelectorAll(sel).forEach(function(el){
+              var len = (el.innerText || '').trim().length;
+              if(len > bestLen){ bestLen = len; best = el; }
+            });
+          });
+          var text = best ? best.innerText : (document.body ? document.body.innerText : '');
+          text = (text || '').replace(/\n{3,}/g, '\n\n').trim();
+          return {title:title, text:text.slice(0, 200000)};
+        })();
+        """#
+        webView.evaluateJavaScript(js) { result, _ in
+            var title = "网页阅读", text = ""
+            if let dict = result as? [String: Any] {
+                title = dict["title"] as? String ?? title
+                text = dict["text"] as? String ?? ""
+            }
+            completion(title, text)
+        }
+    }
+
     func sharePage() {
         guard url.absoluteString.hasPrefix("http") else { return }
         let u = url

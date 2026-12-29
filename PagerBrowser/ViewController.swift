@@ -660,10 +660,42 @@ final class ViewController: UIViewController, BrowserTabDelegate, UITextFieldDel
         present(ac, animated: true)
     }
 
+    private func openSiteSearch() {
+        guard let tab = current, let host = tab.url.host, !host.isEmpty else {
+            showToast("当前页面没有可用域名"); return
+        }
+        let ac = UIAlertController(title: "站内查找：\(host)", message: nil, preferredStyle: .alert)
+        ac.addTextField { $0.placeholder = "输入关键词" }
+        ac.addAction(UIAlertAction(title: "查找", style: .default) { [weak self] _ in
+            let keyword = (ac.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !keyword.isEmpty else { return }
+            self?.current?.search("site:\(host) \(keyword)")
+        })
+        ac.addAction(UIAlertAction(title: "取消", style: .cancel))
+        present(ac, animated: true)
+    }
+
     /// 工具箱：实用工具 + 脚本/隐私/屏蔽集中入口
     private func openToolbox() {
         typealias Item = ToolboxViewController.Item
         let tools: [Item] = [
+            Item(title: "阅读模式", subtitle: "提取当前页正文，调整字号并沉浸阅读") { [weak self] in
+                guard let self = self, let tab = self.current else { return }
+                self.dismiss(animated: true)
+                tab.extractReaderContent { [weak self] title, body in
+                    guard let self = self else { return }
+                    let text = body.isEmpty ? "当前页面没有可提取的正文" : body
+                    self.pushPanel(ReaderViewController(title: title, body: text))
+                }
+            },
+            Item(title: "站内查找", subtitle: "在当前网站内用默认搜索引擎查找关键词") { [weak self] in
+                self?.openSiteSearch()
+            },
+            Item(title: UIApplication.shared.isIdleTimerDisabled ? "关闭屏幕常亮" : "屏幕常亮",
+                 subtitle: "阅读或播放时阻止设备自动锁屏") { [weak self] in
+                UIApplication.shared.isIdleTimerDisabled.toggle()
+                self?.showToast(UIApplication.shared.isIdleTimerDisabled ? "屏幕常亮已开启" : "屏幕常亮已关闭")
+            },
             Item(title: "整页截屏", subtitle: "把当前网页从头到尾拼成一张长图并分享/保存") { [weak self] in
                 guard let self = self else { return }
                 self.dismiss(animated: true)

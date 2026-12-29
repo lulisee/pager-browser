@@ -13,6 +13,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         AdBlockManager.shared.ensureRuleList()
         // 提前创建后台下载会话，确保系统终止 App 后的事件能被接住。
         _ = DownloadManager.shared
+        NotificationCenter.default.addObserver(self, selector: #selector(handleBackgroundDownloadsFinished),
+                                               name: .pagerBackgroundDownloadsFinished, object: nil)
         return true
     }
 
@@ -23,11 +25,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         _ = DownloadManager.shared
     }
 
-    func applicationDidBecomeActive(_ application: UIApplication) {
-        if let completion = backgroundDownloadCompletion {
-            backgroundDownloadCompletion = nil
-            completion()
-        }
+    @objc private func handleBackgroundDownloadsFinished() {
+        guard let completion = backgroundDownloadCompletion else { return }
+        backgroundDownloadCompletion = nil
+        completion()
     }
 
     func application(_ application: UIApplication,
@@ -53,6 +54,7 @@ extension Notification.Name {
     static let pagerDownloadFailed = Notification.Name("pagerDownloadFailed")
     static let pagerDownloadsChanged = Notification.Name("pagerDownloadsChanged")
     static let pagerAppearanceChanged = Notification.Name("pagerAppearanceChanged")
+    static let pagerBackgroundDownloadsFinished = Notification.Name("pagerBackgroundDownloadsFinished")
     static let pagerAdBlockChanged = Notification.Name("pagerAdBlockChanged")
     static let pagerAdBlockRulesReady = Notification.Name("pagerAdBlockRulesReady")
 }

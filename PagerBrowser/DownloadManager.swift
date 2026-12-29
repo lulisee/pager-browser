@@ -121,7 +121,14 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
                   completion: ((Result<URL, PagerError>) -> Void)? = nil) {
         let id = enqueue(url: url, suggestedName: suggestedName, mime: mime,
                          cookieHeader: cookieHeader, userAgent: userAgent, referer: referer)
-        if let completion = completion { completions[id] = completion }
+        if let completion = completion {
+            lock.lock(); completions[id] = completion; lock.unlock()
+        }
+    }
+
+    private func takeCompletion(_ id: String) -> ((Result<URL, PagerError>) -> Void)? {
+        lock.lock(); defer { lock.unlock() }
+        return completions.removeValue(forKey: id)
     }
 
     func recordManual(kind: String, filename: String, url: String, localPath: String = "") {
@@ -213,6 +220,10 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
 
     // MARK: - URLSessionDownloadDelegate
 
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        DispatchQueue.main.async { NotificationCenter.default.post(name: .pagerBackgroundDownloadsFinished, object: nil) }
+    }
+
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         guard let id = downloadTask.taskDescription else { return }
@@ -262,7 +273,7 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
             notifyChanged()
             let done = record(id: id) ?? rec
             if let done = done { DispatchQueue.main.async { NotificationCenter.default.post(name: .pagerDownloadFinished, object: done) } }
-            let completion = completions.removeValue(forKey: id)
+            let completion = takeCompletion(id)
             DispatchQueue.main.async { completion?(.success(dest)) }
         } catch {
             try? fm.removeItem(at: location)
@@ -290,7 +301,7 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
             $0.resumeData = resumeData
         })
         AppSettings.shared.addLog("下载失败：\(message)", source: "Download")
-        let completion = completions.removeValue(forKey: id)
+        let completion = takeCompletion(id)
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: .pagerDownloadFailed, object: message)
             completion?(.failure(PagerError(message)))

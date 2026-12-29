@@ -653,7 +653,7 @@ final class DownloadListViewController: UITableViewController {
 
     @objc private func reloadList() {
         let all = DownloadManager.shared.all
-        activeRecords = all.filter { $0.status.isActive }.sorted { $0.date > $1.date }
+        activeRecords = all.filter { $0.status != .completed }.sorted { $0.date > $1.date }
         let completed = all.filter { $0.status == .completed }
         sections = FileCategory.allCases.compactMap { cat in
             let list = completed.filter { FileCategory.of(name: $0.filename, mime: $0.mime) == cat }

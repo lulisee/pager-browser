@@ -24,7 +24,7 @@ final class ReaderViewController: UIViewController {
         textView.backgroundColor = UITheme.surface
         textView.textColor = UITheme.text
         textView.font = .systemFont(ofSize: fontSize)
-        textView.textContainerInset = UIEdgeInsets(top: 20, leading: 20, bottom: 28, right: 20)
+        textView.textContainerInset = UIEdgeInsets(top: 20, left: 20, bottom: 28, right: 20)
         textView.text = body
         textView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(textView)
